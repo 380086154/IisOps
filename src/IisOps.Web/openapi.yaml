@@ -1,0 +1,58 @@
+openapi: 3.0.3
+info:
+  title: IIS Ops
+  version: 0.1.0
+  description: 本机只读状态。只监听环回地址，没有身份验证。
+servers:
+  - url: http://127.0.0.1:5080
+paths:
+  /api/health:
+    get:
+      summary: 进程是否还在。不读取 IIS。
+      responses:
+        "200":
+          description: 版本和进程启动时间。
+  /api/status:
+    get:
+      summary: 当前快照。5 秒内重复请求共用同一次采集。
+      parameters:
+        - in: query
+          name: force
+          schema: { type: boolean }
+          description: 为 true 时忽略 5 秒缓存，立即再读。
+      responses:
+        "200":
+          description: 快照。刷新失败但已有上一份时，stale 为 true，collectedAt 不变。
+        "403":
+          description: AccessDenied。正文是 code 和 message，不是空站点列表。
+        "503":
+          description: 从未成功过的硬性失败，例如 IisNotInstalled 或 WasNotRunning。
+  /api/sites:
+    get:
+      summary: 站点汇总。
+      responses:
+        "200":
+          description: 站点数组。
+        "403":
+          description: AccessDenied。
+        "503":
+          description: 没有可返回的快照。
+  /api/sites/{id}:
+    get:
+      summary: 一个站点的详情。
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: integer, format: int64 }
+      responses:
+        "200":
+          description: 站点、应用程序、绑定和工作进程。
+        "404":
+          description: 快照里没有这个站点。
+  /api/app-pools:
+    get:
+      summary: 应用程序池和工作进程。
+      responses:
+        "200":
+          description: 与 /api/status 相同的文档，供池视图使用。

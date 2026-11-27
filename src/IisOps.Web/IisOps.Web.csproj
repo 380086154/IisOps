@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <RootNamespace>IisOps.Web</RootNamespace>
+    <AssemblyName>IisOps.Web</AssemblyName>
+    <Version>0.1.0</Version>
+    <AssemblyVersion>0.1.0.0</AssemblyVersion>
+    <FileVersion>0.1.0.0</FileVersion>
+    <InformationalVersion>0.1.0</InformationalVersion>
+    <Product>IIS Ops</Product>
+    <Description>本机 IIS 的只读仪表盘。</Description>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <PublishAot>false</PublishAot>
+    <PublishSingleFile>false</PublishSingleFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\IisOps.Infrastructure\IisOps.Infrastructure.csproj" />
+    <ProjectReference Include="..\IisOps.Data\IisOps.Data.csproj" />
+  </ItemGroup>
+</Project>

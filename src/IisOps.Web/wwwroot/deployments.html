@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>部署记录 · IIS Ops</title>
+  <link rel="stylesheet" href="/app.css" />
+  <script src="/theme.js"></script>
+</head>
+<body>
+  <header class="bar">
+    <a href="/">站点</a>
+    <strong>部署记录</strong>
+    <a href="/users.html">用户</a>
+    <button data-theme type="button">浅色</button>
+  </header>
+  <main class="panel wide">
+    <table>
+      <thead>
+        <tr><th>时间</th><th>用户</th><th>站点</th><th>动作</th><th>结果</th><th>日志</th></tr>
+      </thead>
+      <tbody id="rows"></tbody>
+    </table>
+    <pre id="log"></pre>
+  </main>
+  <script>
+    const rows = document.querySelector("#rows");
+    const log = document.querySelector("#log");
+    async function load() {
+      const response = await fetch("/api/deployments");
+      const items = await response.json();
+      rows.replaceChildren(...items.map((item) => {
+        const row = document.createElement("tr");
+        const cells = [item.createdAt, item.actor || "桌面端", item.siteName, item.target, item.succeeded ? "成功" : "失败"];
+        cells.forEach((value) => {
+          const cell = document.createElement("td");
+          cell.textContent = value;
+          row.append(cell);
+        });
+        const action = document.createElement("td");
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = "查看";
+        button.addEventListener("click", async () => {
+          const text = await fetch(`/api/deployments/${item.id}/log`);
+          log.textContent = text.ok ? await text.text() : "没有找到日志文件。";
+        });
+        action.append(button);
+        row.append(action);
+        return row;
+      }));
+    }
+    load();
+  </script>
+</body>
+</html>

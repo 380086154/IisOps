@@ -1,0 +1,76 @@
+<UserControl x:Class="IisOps.Desktop.TerminalView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             AllowDrop="True"
+             Background="{StaticResource Terminal.Background}"
+             Drop="View_Drop"
+             PreviewDragOver="View_PreviewDragOver"
+             PreviewKeyDown="View_PreviewKeyDown"
+             PreviewTextInput="View_PreviewTextInput"
+             PreviewMouseLeftButtonDown="View_PreviewMouseLeftButtonDown"
+             PreviewMouseLeftButtonUp="View_PreviewMouseLeftButtonUp"
+             PreviewMouseRightButtonDown="View_PreviewMouseRightButtonDown">
+    <ScrollViewer x:Name="Scroller"
+                  Margin="12,8,12,12"
+                  Background="{StaticResource Terminal.Background}"
+                  Focusable="False"
+                  Style="{StaticResource TerminalScrollViewer}">
+        <StackPanel x:Name="Host" HorizontalAlignment="Left" VerticalAlignment="Top" Focusable="False">
+            <RichTextBox x:Name="Output"
+                         HorizontalAlignment="Left"
+                         VerticalAlignment="Top"
+                         AcceptsReturn="False"
+                         Background="{StaticResource Terminal.Background}"
+                         BorderThickness="0"
+                         ContextMenu="{x:Null}"
+                         FontFamily="Cascadia Mono, Consolas"
+                         FontSize="14"
+                         Foreground="{StaticResource Terminal.Foreground}"
+                         HorizontalScrollBarVisibility="Disabled"
+                         IsInactiveSelectionHighlightEnabled="True"
+                         IsReadOnly="True"
+                         IsUndoEnabled="False"
+                         Padding="0"
+                         SpellCheck.IsEnabled="False"
+                         VerticalScrollBarVisibility="Disabled">
+                <RichTextBox.Document>
+                    <FlowDocument PagePadding="0" />
+                </RichTextBox.Document>
+            </RichTextBox>
+            <Grid x:Name="PromptRow" Background="{StaticResource Terminal.Background}" Focusable="False">
+                <RichTextBox x:Name="CommandInput"
+                             Padding="0"
+                             HorizontalAlignment="Stretch"
+                             VerticalAlignment="Top"
+                             AcceptsReturn="False"
+                             Background="Transparent"
+                             BorderThickness="0"
+                             CaretBrush="{StaticResource Terminal.Foreground}"
+                             ContextMenu="{x:Null}"
+                             FontFamily="Cascadia Mono, Consolas"
+                             FontSize="14"
+                             Foreground="{StaticResource Terminal.Foreground}"
+                             HorizontalScrollBarVisibility="Disabled"
+                             IsUndoEnabled="False"
+                             SpellCheck.IsEnabled="False"
+                             VerticalScrollBarVisibility="Disabled"
+                             PreviewKeyDown="Input_PreviewKeyDown">
+                    <RichTextBox.Document>
+                        <FlowDocument PagePadding="0">
+                            <Paragraph Margin="0" />
+                        </FlowDocument>
+                    </RichTextBox.Document>
+                </RichTextBox>
+                <TextBlock x:Name="PromptLabel"
+                           HorizontalAlignment="Left"
+                           VerticalAlignment="Top"
+                           Focusable="False"
+                           IsHitTestVisible="False"
+                           FontFamily="Cascadia Mono, Consolas"
+                           FontSize="14"
+                           Foreground="{StaticResource Terminal.Prompt}"
+                           Text="iis &gt;" />
+            </Grid>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

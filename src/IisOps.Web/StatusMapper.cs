@@ -1,0 +1,96 @@
+using System.Globalization;
+using System.Text.Json;
+using IisOps.Core;
+
+namespace IisOps.Web;
+
+public static class StatusMapper
+{
+    public static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+
+    public static object Document(IisSnapshot snapshot, bool stale, IisFailure? error) => new
+    {
+        serverName = snapshot.ServerName,
+        collectedAt = snapshot.CollectedAt,
+        workingSetBytes = snapshot.WorkingSetBytes,
+        stale,
+        warnings = snapshot.Warnings,
+        error = error is null ? null : new { code = error.Value.Code, message = error.Value.Message },
+        sites = snapshot.Sites.Select(Site).ToArray(),
+        applicationPools = snapshot.ApplicationPools.Select(Pool).ToArray(),
+    };
+
+    public static object ErrorBody(IisFailure failure) => new
+    {
+        code = failure.Code,
+        message = failure.Message,
+    };
+
+    public static object One(SiteModel site) => Site(site);
+
+    private static object Site(SiteModel site) => new
+    {
+        id = site.Id,
+        name = site.Name,
+        rawState = site.RawState,
+        status = site.Status.ToString(),
+        uptime = Join(site.AttachedWorkers.Select(worker => worker.Uptime)),
+        appPool = Pools(site),
+        pid = Join(site.AttachedWorkers.Select(worker => worker.ProcessId.ToString(CultureInfo.InvariantCulture))),
+        startedAt = Join(site.AttachedWorkers.Select(worker => worker.StartedAt?.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss zzz", CultureInfo.InvariantCulture) ?? DisplayStatusRules.Missing)),
+        memory = MemoryText.Format(site.WorkingSetBytes),
+        workingSetBytes = site.WorkingSetBytes,
+        applications = site.Applications.Select(app => new
+        {
+            path = app.Path,
+            poolName = app.PoolName,
+            status = app.Status.ToString(),
+        }).ToArray(),
+        bindings = site.BindingsRead
+            ? site.Bindings.Select(binding => new { protocol = binding.Protocol, information = binding.Information }).ToArray()
+            : null,
+        workers = site.AttachedWorkers.Select(Worker).ToArray(),
+    };
+
+    private static object Pool(PoolModel pool) => new
+    {
+        name = pool.Name,
+        rawState = pool.RawState,
+        workersRead = pool.WorkersRead,
+        workers = pool.Workers.Select(Worker).ToArray(),
+    };
+
+    private static object Worker(WorkerModel worker) => new
+    {
+        processId = worker.ProcessId,
+        processGuid = worker.ProcessGuid,
+        rawState = worker.RawState,
+        startedAt = worker.StartedAt,
+        uptime = worker.Uptime,
+        workingSetBytes = worker.WorkingSetBytes,
+        privateBytes = worker.PrivateBytes,
+        memory = MemoryText.Format(worker.WorkingSetBytes),
+        privateMemory = MemoryText.Format(worker.PrivateBytes),
+    };
+
+    private static string Pools(SiteModel site)
+    {
+        var names = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var application in site.Applications)
+        {
+            if (application.Status == DisplayStatus.Running && seen.Add(application.PoolName))
+            {
+                names.Add(application.PoolName);
+            }
+        }
+
+        return names.Count == 0 ? DisplayStatusRules.Missing : string.Join(", ", names);
+    }
+
+    private static string Join(IEnumerable<string> values)
+    {
+        var list = values.ToArray();
+        return list.Length == 0 ? DisplayStatusRules.Missing : string.Join(", ", list);
+    }
+}

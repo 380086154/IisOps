@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>用户 · IIS Ops</title>
+  <link rel="stylesheet" href="/app.css" />
+  <script src="/theme.js"></script>
+</head>
+<body>
+  <header class="bar">
+    <a href="/">站点</a>
+    <a href="/deployments.html">部署记录</a>
+    <strong>用户</strong>
+    <button data-theme type="button">浅色</button>
+  </header>
+  <main class="panel">
+    <form id="form">
+      <label>邮箱<input name="email" type="email" required /></label>
+      <label>密码<input name="password" type="password" minlength="8" required /></label>
+      <label><input name="admin" type="checkbox" /> 管理员</label>
+      <button type="submit">创建</button>
+      <p id="error" hidden></p>
+    </form>
+    <ul id="list"></ul>
+  </main>
+  <script>
+    const list = document.querySelector("#list");
+    const error = document.querySelector("#error");
+    async function load() {
+      const response = await fetch("/api/users");
+      if (response.status === 403) {
+        error.hidden = false;
+        error.textContent = "只有管理员可以管理用户。";
+        return;
+      }
+      const users = await response.json();
+      list.replaceChildren(...users.map((user) => {
+        const item = document.createElement("li");
+        item.textContent = `${user.email}${user.admin ? " · 管理员" : ""}`;
+        return item;
+      }));
+    }
+    document.querySelector("#form").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const data = new FormData(event.target);
+      const response = await fetch("/api/users", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: data.get("email"), password: data.get("password"), admin: data.get("admin") === "on" }),
+      });
+      if (!response.ok) {
+        const payload = await response.json();
+        error.hidden = false;
+        error.textContent = payload.message || "创建失败。";
+        return;
+      }
+      error.hidden = true;
+      event.target.reset();
+      load();
+    });
+    load();
+  </script>
+</body>
+</html>

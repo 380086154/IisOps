@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>登录 · IIS Ops</title>
+  <link rel="stylesheet" href="/app.css" />
+  <script src="/theme.js"></script>
+</head>
+<body>
+  <button class="theme-float" data-theme type="button">浅色</button>
+  <main class="panel">
+    <h1>IIS Ops</h1>
+    <p>使用管理员创建的邮箱登录。没有公开注册。</p>
+    <form id="form">
+      <label>邮箱<input name="email" type="email" required /></label>
+      <label>密码<input name="password" type="password" required /></label>
+      <button type="submit">登录</button>
+      <p id="error" hidden></p>
+    </form>
+  </main>
+  <script>
+    document.querySelector("#form").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const data = new FormData(event.target);
+      const response = await fetch("/api/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: data.get("email"), password: data.get("password") }),
+      });
+      if (response.ok) location.href = "/";
+      else {
+        const payload = await response.json();
+        const error = document.querySelector("#error");
+        error.hidden = false;
+        error.textContent = payload.message || "登录失败。";
+      }
+    });
+  </script>
+</body>
+</html>

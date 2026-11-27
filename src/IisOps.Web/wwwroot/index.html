@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>IIS Ops</title>
+  <link rel="stylesheet" href="app.css" />
+  <script src="/theme.js"></script>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>IIS Ops</h1>
+      <p id="meta">正在连接…</p>
+    </div>
+    <div class="tools">
+      <label><input id="auto" type="checkbox" checked /> 5 秒刷新</label>
+      <button id="refresh" type="button">刷新</button>
+      <a href="/deployments.html">部署记录</a>
+      <a href="/users.html">用户</a>
+      <button id="logout" type="button">退出</button>
+      <button data-theme type="button">浅色</button>
+    </div>
+  </header>
+  <p id="banner" hidden></p>
+  <section id="counts"></section>
+  <div class="filters">
+    <input id="search" type="search" placeholder="搜索站点名称" />
+    <select id="status">
+      <option value="">全部状态</option>
+      <option>Running</option>
+      <option>Idle</option>
+      <option>Stopped</option>
+      <option>Mixed</option>
+      <option>Starting</option>
+      <option>Stopping</option>
+      <option>Unknown</option>
+    </select>
+  </div>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th data-sort="name">Site Name</th>
+          <th data-sort="status">Status</th>
+          <th data-sort="uptime">Uptime</th>
+          <th data-sort="appPool">App Pool</th>
+          <th data-sort="pid">PID</th>
+          <th data-sort="memory">Memory</th>
+        </tr>
+      </thead>
+      <tbody id="rows"></tbody>
+    </table>
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>
