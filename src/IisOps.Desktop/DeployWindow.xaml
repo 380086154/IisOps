@@ -16,6 +16,9 @@
         ShowInTaskbar="False"
         SourceInitialized="Window_SourceInitialized"
         Closing="Window_Closing">
+    <Window.CommandBindings>
+        <CommandBinding Command="Copy" Executed="CopyPath_Executed" />
+    </Window.CommandBindings>
     <shell:WindowChrome.WindowChrome>
         <shell:WindowChrome CaptionHeight="0" CornerRadius="0" GlassFrameThickness="0" ResizeBorderThickness="6" UseAeroCaptionButtons="False" />
     </shell:WindowChrome.WindowChrome>
@@ -56,23 +59,24 @@
                 <Button Width="96" Margin="0,0,8,0" Click="Cancel_Click" Content="Cancel" IsCancel="True" Style="{StaticResource DialogButton}" />
                 <Button x:Name="DeployButton" Width="96" Click="Deploy_Click" Content="Deploy" IsDefault="True" Style="{StaticResource DialogButton}" />
             </StackPanel>
-            <TextBox x:Name="StatusLine"
-                     Height="148"
-                     Margin="24,0,24,0"
-                     Padding="8"
-                     DockPanel.Dock="Bottom"
-                     AcceptsReturn="True"
-                     Background="#101010"
-                     BorderBrush="#2A2A2A"
-                     BorderThickness="1"
-                     FontFamily="Cascadia Mono, Consolas"
-                     FontSize="13"
-                     Foreground="#CCCCCC"
-                     IsReadOnly="True"
-                     TextWrapping="Wrap"
-                     VerticalScrollBarVisibility="Auto" />
+            <StackPanel DockPanel.Dock="Bottom" Margin="24,14,24,0">
+                <TextBlock Margin="0,0,0,6" Foreground="#8A8A8A" Text="日志" />
+                <TextBox x:Name="StatusLine"
+                         Height="148"
+                         Padding="8"
+                         AcceptsReturn="True"
+                         Background="#101010"
+                         BorderBrush="#2A2A2A"
+                         BorderThickness="1"
+                         FontFamily="Cascadia Mono, Consolas"
+                         FontSize="13"
+                         Foreground="#CCCCCC"
+                         IsReadOnly="True"
+                         TextWrapping="Wrap"
+                         VerticalScrollBarVisibility="Auto" />
+            </StackPanel>
             <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-                <StackPanel Margin="24,16,24,12">
+                <StackPanel Margin="24,16,24,0">
                     <TextBlock Foreground="#8A8A8A" Text="Target Site" />
                     <TextBox x:Name="SiteName" Margin="0,4,0,16" Padding="0" Background="Transparent" BorderThickness="0" CaretBrush="#CCCCCC" FontSize="20" Foreground="#CCCCCC" IsReadOnly="True" FocusVisualStyle="{x:Null}" SelectionBrush="#264F78">
                         <TextBox.Template>
@@ -83,22 +87,22 @@
                     </TextBox>
                     <TextBlock Margin="0,0,0,8" Foreground="#8A8A8A" Text="Deployment Target" />
                     <UniformGrid Columns="2" Margin="0,0,0,16">
-                        <Border x:Name="FrontendCard" Margin="0,0,8,0" Padding="12" CornerRadius="8" BorderThickness="1" MouseLeftButtonDown="Frontend_Click">
+                        <Border x:Name="FrontendCard" Margin="0,0,8,0" Padding="12" CornerRadius="8" BorderThickness="1" Focusable="True" FocusVisualStyle="{x:Null}" MouseLeftButtonDown="Frontend_Click">
                             <StackPanel>
                                 <DockPanel>
                                     <TextBlock DockPanel.Dock="Right" Margin="8,0,0,0" VerticalAlignment="Center" Foreground="#3A96DD" Cursor="Hand" MouseLeftButtonDown="ChangeFrontend_Click" Text="更改" />
                                     <TextBlock FontSize="16" VerticalAlignment="Center" Text="Frontend" />
                                 </DockPanel>
-                                <TextBlock x:Name="FrontendPath" Margin="0,6,0,0" Foreground="#8A8A8A" TextWrapping="Wrap" />
+                                <TextBlock x:Name="FrontendPath" Margin="0,6,0,0" Foreground="#8A8A8A" TextWrapping="Wrap" MouseLeftButtonDown="Path_Click" />
                             </StackPanel>
                         </Border>
-                        <Border x:Name="BackendCard" Margin="8,0,0,0" Padding="12" CornerRadius="8" BorderThickness="1" MouseLeftButtonDown="Backend_Click">
+                        <Border x:Name="BackendCard" Margin="8,0,0,0" Padding="12" CornerRadius="8" BorderThickness="1" Focusable="True" FocusVisualStyle="{x:Null}" MouseLeftButtonDown="Backend_Click">
                             <StackPanel>
                                 <DockPanel>
                                     <TextBlock DockPanel.Dock="Right" Margin="8,0,0,0" VerticalAlignment="Center" Foreground="#3A96DD" Cursor="Hand" MouseLeftButtonDown="ChangeBackend_Click" Text="更改" />
                                     <TextBlock FontSize="16" VerticalAlignment="Center" Text="Backend" />
                                 </DockPanel>
-                                <TextBlock x:Name="BackendPath" Margin="0,6,0,0" Foreground="#8A8A8A" TextWrapping="Wrap" />
+                                <TextBlock x:Name="BackendPath" Margin="0,6,0,0" Foreground="#8A8A8A" TextWrapping="Wrap" MouseLeftButtonDown="Path_Click" />
                             </StackPanel>
                         </Border>
                     </UniformGrid>

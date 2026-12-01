@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO;
 using System.Net.Http;
 using System.Runtime.InteropServices;
@@ -38,6 +39,7 @@ public partial class DeployWindow : Window
             }
 
             RefreshPaths();
+            Select(_kind);
             await Task.CompletedTask;
         };
     }
@@ -55,6 +57,8 @@ public partial class DeployWindow : Window
         _kind = kind;
         Paint(FrontendCard, kind == DeployKind.Frontend);
         Paint(BackendCard, kind == DeployKind.Backend);
+        var card = kind == DeployKind.Frontend ? FrontendCard : BackendCard;
+        card.Focus();
     }
 
     private static void Paint(System.Windows.Controls.Border card, bool selected)
@@ -81,6 +85,42 @@ public partial class DeployWindow : Window
         {
             ChoosePath();
         }
+    }
+
+    private void Path_Click(object sender, MouseButtonEventArgs e)
+    {
+        if (e.ClickCount < 2)
+        {
+            return;
+        }
+
+        e.Handled = true;
+        var frontend = ReferenceEquals(sender, FrontendPath);
+        Select(frontend ? DeployKind.Frontend : DeployKind.Backend);
+        OpenFolder(_sites.DeployPath(_site, frontend));
+    }
+
+    private void OpenFolder(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            StatusLine.Text = "还没有设置目录。";
+            return;
+        }
+
+        Process.Start(new ProcessStartInfo("explorer.exe", "\"" + path + "\"") { UseShellExecute = true });
+    }
+
+    private void CopyPath_Executed(object sender, ExecutedRoutedEventArgs e)
+    {
+        var path = CurrentPath();
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return;
+        }
+
+        Clipboard.SetText(path);
+        e.Handled = true;
     }
 
     private void ChangeFrontend_Click(object sender, MouseButtonEventArgs e)
