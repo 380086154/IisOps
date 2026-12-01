@@ -62,7 +62,7 @@ public class SnapshotComposerTests
                 Samples.Pool("idle", "Started"),
             ],
             [
-                Samples.Site(3, "门户", "Started", ("/", "web"), ("/api", "idle")),
+                Samples.Site(3, "Default Web Site", "Started", ("/", "web"), ("/api", "idle")),
             ]);
 
         var site = Assert.Single(snapshot.Sites);
@@ -70,6 +70,10 @@ public class SnapshotComposerTests
         Assert.Equal([20], site.AttachedWorkers.Select(worker => worker.ProcessId));
         Assert.Equal(2048, site.WorkingSetBytes);
         var table = StatusTable.Render(snapshot, includeStopped: false, filter: null);
+        var status = StatusTable.Lines(snapshot, includeStopped: false, filter: null)
+            .SelectMany(line => line)
+            .Single(piece => piece.StatusSite == "Default Web Site");
+        Assert.Contains("Mixed", status.Text, StringComparison.Ordinal);
         Assert.Contains("web", table, StringComparison.Ordinal);
         Assert.DoesNotContain("idle", table, StringComparison.Ordinal);
     }

@@ -138,7 +138,7 @@ public sealed class IisSiteOperations : ISiteOperations
                 pools.Add((name, manager.ApplicationPools[name]));
             }
 
-            return IisInspect.Format(site, pools).Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n');
+            return IisInspect.Format(site, pools, ApplicationStatuses(site, manager)).Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n');
         }
         catch (Exception ex)
         {
@@ -533,6 +533,43 @@ public sealed class IisSiteOperations : ISiteOperations
 
     private static Site? Find(ServerManager manager, string siteName) =>
         manager.Sites.FirstOrDefault(site => site.Name.EqualsIgnoreCase(siteName));
+
+    private static List<(string Path, string Status)> ApplicationStatuses(Site site, ServerManager manager)
+    {
+        string? siteState = null;
+        try
+        {
+            siteState = site.State.ToString();
+        }
+        catch (Exception) { }
+
+        var rows = new List<(string Path, string Status)>();
+        foreach (Application application in site.Applications)
+        {
+            var poolName = application.ApplicationPoolName;
+            var pool = string.IsNullOrWhiteSpace(poolName) ? null : manager.ApplicationPools[poolName];
+            string? poolState = null;
+            int? workers = null;
+            if (pool is not null)
+            {
+                try
+                {
+                    poolState = pool.State.ToString();
+                }
+                catch (Exception) { }
+
+                try
+                {
+                    workers = pool.WorkerProcesses.Count;
+                }
+                catch (Exception) { }
+            }
+
+            rows.Add((application.Path ?? "", DisplayStatusRules.ForApplication(siteState, poolState, workers).ToString()));
+        }
+
+        return rows;
+    }
 
     private static IEnumerable<string> PoolNames(Site site) =>
         site.Applications

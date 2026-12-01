@@ -55,6 +55,8 @@ public sealed class TerminalSession
 
     public string Prompt => _shell.Prompt;
 
+    public IReadOnlyList<SiteModel> Sites { get; private set; } = [];
+
     public (string Text, int Caret) Complete(string? text, int caret, int cycle) =>
         TabCompletion.Complete(text, caret, cycle, _shell.Current, _siteNames);
 
@@ -234,6 +236,7 @@ public sealed class TerminalSession
     private void RememberSites(IisSnapshot snapshot)
     {
         _siteNames = snapshot.Sites.Select(site => site.Name).ToArray();
+        Sites = snapshot.Sites;
     }
 
     private async Task<TerminalResponse> RunPsAsync(CommandRequest.Ps ps, CancellationToken cancellationToken)

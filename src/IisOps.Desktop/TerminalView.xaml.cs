@@ -18,6 +18,7 @@ public partial class TerminalView : UserControl
     private readonly TerminalSession _session;
     private readonly FileLog _log;
     private static readonly DependencyProperty SiteNameProperty = DependencyProperty.RegisterAttached("SiteName", typeof(string), typeof(TerminalView));
+    private static readonly DependencyProperty StatusSiteProperty = DependencyProperty.RegisterAttached("StatusSite", typeof(string), typeof(TerminalView));
     private readonly Brush _text = Freeze("#CCCCCC");
     private readonly Brush _prompt = Freeze("#16C60C");
     private readonly Brush _header = Freeze("#FFFFFF");
@@ -256,12 +257,20 @@ public partial class TerminalView : UserControl
             return;
         }
 
-        if (e.OriginalSource is DependencyObject source && Inside(Output, source)
-            && TrySite(e.GetPosition(Output), out var site, out _)
-            && site is not null)
+        if (e.OriginalSource is DependencyObject source && Inside(Output, source))
         {
-            OpenSiteMenu(site);
-            return;
+            var point = e.GetPosition(Output);
+            if (TryStatus(point, out var statusSite) && statusSite is not null)
+            {
+                OpenStatusMenu(statusSite);
+                return;
+            }
+
+            if (TrySite(point, out var site, out _) && site is not null)
+            {
+                OpenSiteMenu(site);
+                return;
+            }
         }
 
         PasteIntoInput();
@@ -718,6 +727,11 @@ public partial class TerminalView : UserControl
             run.SetValue(SiteNameProperty, site);
         }
 
+        if (piece.StatusSite is { } statusSite)
+        {
+            run.SetValue(StatusSiteProperty, statusSite);
+        }
+
         return run;
     }
 
@@ -918,6 +932,46 @@ public partial class TerminalView : UserControl
     }
 
     private string? _laneSite;
+
+    private bool TryStatus(Point point, out string? site)
+    {
+        site = null;
+        TextPointer? pointer;
+        try
+        {
+            pointer = Output.GetPositionFromPoint(point, false);
+        }
+        catch (InvalidOperationException)
+        {
+            return false;
+        }
+
+        if (pointer?.Parent is Run run && run.GetValue(StatusSiteProperty) is string name)
+        {
+            site = name;
+            return true;
+        }
+
+        return false;
+    }
+
+    private void OpenStatusMenu(string site)
+    {
+        _siteMenu = new ContextMenu
+        {
+            Style = (Style)FindResource("SiteMenu"),
+            Placement = PlacementMode.MousePoint,
+        };
+        _siteMenu.Items.Add(Item("Details", () => ShowApplications(site)));
+        _siteMenu.IsOpen = true;
+    }
+
+    private void ShowApplications(string siteName)
+    {
+        var site = _session.Sites.FirstOrDefault(item => item.Name.Equals(siteName, StringComparison.OrdinalIgnoreCase));
+        var window = new ApplicationsWindow(siteName, site?.Applications ?? []) { Owner = Window.GetWindow(this) };
+        window.ShowDialog();
+    }
 
     private void OpenSiteMenu(string? siteName = null)
     {

@@ -11,7 +11,10 @@ internal static class IisInspect
 {
     private static readonly ReferenceComparer Identity = new();
 
-    public static string Format(Site site, IReadOnlyList<(string Name, ApplicationPool? Pool)> pools)
+    public static string Format(
+        Site site,
+        IReadOnlyList<(string Name, ApplicationPool? Pool)> pools,
+        IReadOnlyList<(string Path, string Status)> applications)
     {
         using var stream = new MemoryStream();
         using var writer = new Utf8JsonWriter(stream, new JsonWriterOptions
@@ -22,7 +25,13 @@ internal static class IisInspect
         writer.WriteStartArray();
         writer.WriteStartObject();
         writer.WritePropertyName("site");
-        WriteElement(writer, site, [("state", Read(() => site.State.ToString()))], 0, new HashSet<ConfigurationElement>(Identity));
+        WriteElement(
+            writer,
+            site,
+            [("state", Read(() => site.State.ToString()))],
+            0,
+            new HashSet<ConfigurationElement>(Identity),
+            () => WriteApplications(writer, applications));
         writer.WritePropertyName("applicationPools");
         writer.WriteStartArray();
         foreach (var (name, pool) in pools)
@@ -51,7 +60,8 @@ internal static class IisInspect
         ConfigurationElement element,
         IReadOnlyList<(string Name, object? Value)> extras,
         int depth,
-        HashSet<ConfigurationElement> stack)
+        HashSet<ConfigurationElement> stack,
+        Action? beforeEnd = null)
     {
         writer.WriteStartObject();
         if (depth > 12 || !stack.Add(element))
@@ -116,7 +126,27 @@ internal static class IisInspect
             }
         }
 
+        if (beforeEnd is not null && used.Add("applications"))
+        {
+            beforeEnd();
+        }
+
         writer.WriteEndObject();
+    }
+
+    private static void WriteApplications(Utf8JsonWriter writer, IReadOnlyList<(string Path, string Status)> applications)
+    {
+        writer.WritePropertyName("applications");
+        writer.WriteStartArray();
+        foreach (var (path, status) in applications)
+        {
+            writer.WriteStartObject();
+            writer.WriteString("path", path);
+            writer.WriteString("status", status);
+            writer.WriteEndObject();
+        }
+
+        writer.WriteEndArray();
     }
 
     private static List<KeyValuePair<string, List<ConfigurationElement>>> Children(ConfigurationElement element)
