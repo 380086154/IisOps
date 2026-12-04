@@ -1,6 +1,4 @@
-using IisOps.Core;
-
-namespace IisOps.Web;
+namespace IisOps.Core;
 
 public sealed record SnapshotRead(IisSnapshot? Snapshot, bool Stale, bool FromCache, IisFailure? Error);
 
@@ -13,6 +11,7 @@ public sealed class SnapshotCache
     private IisSnapshot? _snapshot;
     private DateTimeOffset _fetchedAt;
     private Task<IisSnapshot>? _inflight;
+    private bool _dirty;
 
     public SnapshotCache(IIisStatusProvider provider, TimeSpan? interval = null, Func<DateTimeOffset>? clock = null)
     {
@@ -21,13 +20,19 @@ public sealed class SnapshotCache
         _clock = clock ?? (() => DateTimeOffset.UtcNow);
     }
 
-    public async Task<SnapshotRead> ReadAsync(bool force, CancellationToken cancellationToken)
+    public Task<SnapshotRead> ReadAsync(bool force, CancellationToken cancellationToken) => ReadAsync(force, null, cancellationToken);
+
+    /// <summary>
+    /// 同一时刻只有一次真正的采集，其余调用等同一个结果。maxAge 比默认间隔短时按 maxAge 判断是否过期。
+    /// </summary>
+    public async Task<SnapshotRead> ReadAsync(bool force, TimeSpan? maxAge, CancellationToken cancellationToken)
     {
+        var limit = maxAge is { } age && age < _interval ? age : _interval;
         Task<IisSnapshot> flight;
         await _gate.WaitAsync(cancellationToken);
         try
         {
-            if (!force && _snapshot is not null && _clock() - _fetchedAt < _interval)
+            if (!force && !_dirty && _snapshot is not null && _clock() - _fetchedAt < limit)
             {
                 return new SnapshotRead(_snapshot, false, true, null);
             }
@@ -56,6 +61,20 @@ public sealed class SnapshotCache
         }
     }
 
+    /// <summary>站点状态变了（启停、部署）。下一次读取重新采集，失败时仍可沿用旧快照。</summary>
+    public void Invalidate()
+    {
+        _gate.Wait();
+        try
+        {
+            _dirty = true;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
     private async Task<IisSnapshot> ReadCoreAsync()
     {
         try
@@ -66,6 +85,7 @@ public sealed class SnapshotCache
             {
                 _snapshot = snapshot;
                 _fetchedAt = _clock();
+                _dirty = false;
             }
             finally
             {
