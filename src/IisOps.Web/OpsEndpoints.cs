@@ -1,33 +1,54 @@
 using System.Security.Claims;
+using System.Text.Json;
 using IisOps.Core;
-using IisOps.Data;
-using IisOps.Infrastructure;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.AspNetCore.Http.Features;
+using Microsoft.AspNetCore.SignalR;
 
 namespace IisOps.Web;
 
 public sealed record OpsRuntime(
-    OpsDatabase Database,
-    SnapshotCache Cache,
-    IisSiteOperations Sites,
+    IisService Service,
+    UploadStore Uploads,
     FileLog Log,
     DateTimeOffset StartedAt,
     string Version);
 
 public static class OpsEndpoints
 {
+    private const string Ndjson = "application/x-ndjson";
+
     public static WebApplication MapOpsEndpoints(this WebApplication app, OpsRuntime runtime)
     {
-        var database = runtime.Database;
-        var cache = runtime.Cache;
-        var sites = runtime.Sites;
+        var service = runtime.Service;
+        var uploads = runtime.Uploads;
         var log = runtime.Log;
 
-        app.MapGet("/login", () => Results.File(Path.Combine(app.Environment.WebRootPath, "login.html"), "text/html"));
-        app.MapPost("/api/login", async (LoginBody body, HttpContext http) =>
+        app.Use(async (context, next) =>
         {
-            if (!database.TryLogin(body.Email ?? "", body.Password ?? "", out var admin))
+            try
+            {
+                await next();
+            }
+            catch (ServiceUnavailableException ex) when (!context.Response.HasStarted)
+            {
+                log.Write("Error", "Service", ex.InnerException?.GetType().Name ?? "ServiceUnavailable");
+                await Results.Json(StatusMapper.ErrorBody(IisFailure.For(IisErrorCodes.ServiceUnavailable)), statusCode: StatusCodes.Status503ServiceUnavailable).ExecuteAsync(context);
+            }
+            catch (HubException ex) when (!context.Response.HasStarted)
+            {
+                log.Write("Error", "Service", "服务端方法失败");
+                log.WriteException(ex);
+                await Results.Json(StatusMapper.ErrorBody(IisFailure.For(IisErrorCodes.Unexpected)), statusCode: StatusCodes.Status500InternalServerError).ExecuteAsync(context);
+            }
+        });
+
+        app.MapGet("/login", () => Results.File(Path.Combine(app.Environment.WebRootPath, "login.html"), "text/html"));
+        app.MapPost("/api/login", async (LoginBody body, HttpContext http, CancellationToken ct) =>
+        {
+            var result = await service.LoginAsync(body.Email ?? "", body.Password ?? "", ct);
+            if (!result.Ok)
             {
                 return Results.Json(new { message = "邮箱或密码不对。" }, statusCode: StatusCodes.Status401Unauthorized);
             }
@@ -35,7 +56,7 @@ public static class OpsEndpoints
             var claims = new List<Claim>
             {
                 new(ClaimTypes.Name, body.Email!.Trim()),
-                new(ClaimTypes.Role, admin ? "admin" : "user"),
+                new(ClaimTypes.Role, result.Admin ? "admin" : "user"),
             };
             await http.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme, new ClaimsPrincipal(new ClaimsIdentity(claims, CookieAuthenticationDefaults.AuthenticationScheme)));
             return Results.Ok();
@@ -45,29 +66,74 @@ public static class OpsEndpoints
             await http.SignOutAsync();
             return Results.Ok();
         });
-        app.MapGet("/api/deploy-paths", () => Results.Json(database.All().Select(item => new
+        app.MapGet("/api/deploy-paths", async (CancellationToken ct) =>
         {
-            site = item.SiteName,
-            path = item.SitePath,
-            frontend = item.Frontend,
-            backend = item.Backend,
-        })));
-        app.MapGet("/api/deployments", () => Results.Json(database.Recent(200)));
-        app.MapGet("/api/deployments/{id:long}/log", (long id) =>
+            var items = await service.DeployPathsAsync(ct);
+            return Results.Json(new
+            {
+                defaults = DeployTargetRules.Defaults(null, null).Select(target => new { name = target.Name, path = target.Path, restart = target.Restart, sort = target.Sort }),
+                items = items.Select(item => new
+                {
+                    id = item.Id,
+                    siteId = item.SiteId,
+                    site = item.SiteName,
+                    name = item.Name,
+                    path = item.Path,
+                    restart = item.Restart,
+                    sort = item.Sort,
+                }),
+            });
+        });
+        app.MapGet("/api/deployments", async (int? skip, int? take, CancellationToken ct) =>
         {
-            var text = database.ReadTranscript(id);
+            var page = await service.DeploymentsAsync(skip ?? 0, take ?? 20, ct);
+            return Results.Json(new
+            {
+                total = page.Total,
+                maxId = page.MaxId.ToString(),
+                items = page.Items.Select(item => new
+                {
+                    id = item.Id.ToString(),
+                    actor = item.Actor,
+                    terminal = item.Terminal,
+                    siteId = item.SiteId,
+                    siteName = item.SiteName,
+                    target = item.Target,
+                    destination = item.Destination,
+                    archive = item.Archive,
+                    succeeded = item.Succeeded,
+                    fileCount = item.FileCount,
+                    seconds = item.Seconds,
+                    createdAt = item.CreatedAt,                    
+                }),
+            });
+        });
+        app.MapGet("/api/self", async (CancellationToken ct) =>
+        {
+            var read = await service.SnapshotAsync(false, null, ct);
+            var name = read.Snapshot?.Sites.FirstOrDefault(SelfSite.Is)?.Name;
+            return Results.Json(new { name });
+        });
+        app.MapPost("/api/deployments/{id:long}/redeploy", async (long id, HttpContext http, CancellationToken ct) =>
+        {
+            var change = await service.RedeployAsync(id, Actor(http), TerminalOf(http), CancellationToken.None);
+            return Results.Json(new { ok = change.Ok, lines = change.Lines });
+        });
+        app.MapGet("/api/deployments/{id:long}/log", async (long id, CancellationToken ct) =>
+        {
+            var text = await service.TranscriptAsync(id, ct);
             return text is null ? Results.NotFound() : Results.Text(text, "text/plain; charset=utf-8");
         });
-        app.MapGet("/api/users", (HttpContext http) =>
+        app.MapGet("/api/users", async (HttpContext http, CancellationToken ct) =>
         {
             if (!IsAdmin(http))
             {
                 return Results.StatusCode(StatusCodes.Status403Forbidden);
             }
 
-            return Results.Json(database.Users().Select(user => new { id = user.Id, email = user.Email, admin = user.IsAdmin }));
+            return Results.Json((await service.UsersAsync(ct)).Select(user => new { id = user.Id, email = user.Email, admin = user.Admin }));
         });
-        app.MapPost("/api/users", (UserBody body, HttpContext http) =>
+        app.MapPost("/api/users", async (UserBody body, HttpContext http, CancellationToken ct) =>
         {
             if (!IsAdmin(http))
             {
@@ -116,42 +182,150 @@ public static class OpsEndpoints
         app.MapDelete("/api/targets/{id:long}", async (long id, HttpContext http, CancellationToken ct) =>
             await service.DeleteTargetAsync(id, Actor(http), ct)
                 ? Results.Ok()
+                : Results.Json(new { message = "没有这条部署项。" }, statusCode: StatusCodes.Status404NotFound));
+        app.MapPut("/api/sites/{name}/deploy-path", async (string name, DeployPathBody body, HttpContext http, CancellationToken ct) =>
+        {
+            if (string.IsNullOrWhiteSpace(body.Path))
+            {
+                return Results.Json(new { message = "需要目录。" }, statusCode: StatusCodes.Status400BadRequest);
+            }
+
+            await service.SetDeployPathAsync(name, body.Frontend, body.Path.Trim(), Actor(http), ct);
+            return Results.Ok();
+        });
+
+        app.MapPost("/api/uploads/batch", () => Results.Json(new { id = uploads.NewBatch().ToString() }));
+        app.MapPost("/api/uploads", (UploadBody body, HttpContext http) =>
+        {
+            var ticket = uploads.Create(body.FileName, body.Size, Actor(http), body.BatchId, body.Path, out var error);
+            return error is null
+                ? Results.Json(ticket, StatusMapper.Json)
                 : Results.Json(new { message = error }, statusCode: StatusCodes.Status400BadRequest);
         });
-        app.MapPost("/api/sites/{name}/restart", (string name, HttpContext http) =>
+        app.MapPut("/api/uploads/{id}/chunks/{index:int}", async (string id, int index, HttpContext http, CancellationToken ct) =>
         {
-            var change = sites.Restart(name);
-            database.Save(new DeploymentNote(name, "restart", sites.RootPath(name) ?? "", "", change.Ok, 0, 0, Actor(http), change.Lines));
-            return Results.Json(new { ok = change.Ok, lines = change.Lines });
+            if (http.Request.ContentLength > uploads.ChunkBytes)
+            {
+                return Results.Json(new { message = "切片超过上限。" }, statusCode: StatusCodes.Status413PayloadTooLarge);
+            }
+
+            var error = await uploads.WriteChunkAsync(id, index, http.Request.Body, ct);
+            return error is null ? Results.Ok() : Results.Json(new { message = error }, statusCode: StatusCodes.Status400BadRequest);
         });
-        app.MapPost("/api/sites/{name}/deploy", async (string name, DeployBody body, HttpContext http, CancellationToken cancellationToken) =>
+        app.MapPost("/api/uploads/{id}/complete", (string id) =>
         {
-            var frontend = body.Target?.EqualsIgnoreCase("frontend") == true;
-            var destination = sites.DeployPath(name, frontend);
-            if (string.IsNullOrWhiteSpace(destination))
+            var path = uploads.Complete(id, out var error);
+            return path is null
+                ? Results.Json(new { message = error }, statusCode: StatusCodes.Status400BadRequest)
+                : Results.Json(new { id });
+        });
+
+        app.MapPost("/api/sites/{name}/deploy", async (string name, DeployBody body, HttpContext http, CancellationToken ct) =>
+        {
+            var target = body.Target?.Trim().ToLowerInvariant() switch
             {
-                return Results.Json(new { message = "还没有为当前站点目录设置这条部署路径。" }, statusCode: StatusCodes.Status400BadRequest);
+                "frontend" => "frontend",
+                "path" => "path",
+                _ => "backend",
+            };
+            if (target == "path" && (!IsAdmin(http) || string.IsNullOrWhiteSpace(body.Destination)))
+            {
+                return Results.Json(new { message = "指定部署目录需要管理员帐号。" }, statusCode: StatusCodes.Status403Forbidden);
             }
 
-            if (string.IsNullOrWhiteSpace(body.Archive))
+            string archive = "";
+            IReadOnlyList<DeployFile>? files = null;
+            if (body.Files is { Length: > 0 })
             {
-                return Results.Json(new { message = "需要压缩包路径或 URL。" }, statusCode: StatusCodes.Status400BadRequest);
+                var staged = new List<DeployFile>();
+                foreach (var item in body.Files)
+                {
+                    var relative = DeployFiles.SafeRelative(item.Path);
+                    var source = string.IsNullOrWhiteSpace(item.UploadId) ? null : uploads.ArchivePath(item.UploadId.Trim());
+                    if (relative is null || source is null)
+                    {
+                        return Results.Json(new { message = "有文件还没有上传完成，或路径不能用。" }, statusCode: StatusCodes.Status400BadRequest);
+                    }
+
+                    staged.Add(new DeployFile(relative, source));
+                }
+
+                files = staged;
+            }
+            else if (!string.IsNullOrWhiteSpace(body.UploadId))
+            {
+                var uploaded = uploads.ArchivePath(body.UploadId.Trim());
+                if (uploaded is null)
+                {
+                    return Results.Json(new { message = "上传的压缩包不存在或还没有合并。" }, statusCode: StatusCodes.Status400BadRequest);
+                }
+
+                archive = uploaded;
+            }
+            else if (!string.IsNullOrWhiteSpace(body.Archive))
+            {
+                archive = body.Archive.Trim();
+            }
+            else
+            {
+                return Results.Json(new { message = "需要上传文件，或填写压缩包路径、URL。" }, statusCode: StatusCodes.Status400BadRequest);
             }
 
-            var lines = await sites.DeployAsync(new DeployCall(name, body.Archive.Trim(), destination, !frontend, false, null, frontend ? "frontend" : "backend", null, Actor(http)), cancellationToken);
+            long.TryParse(body.DeploymentId, out var deploymentId);
+            var request = new DeployRequest(name, archive, body.Target, target == "path" ? body.Destination!.Trim() : null, body.WarnDll, Actor(http), TerminalOf(http), files, deploymentId);
+            var events = service.DeployAsync(request, ct);
+            if (http.Request.Headers.Accept.ToString().Contains(Ndjson, StringComparison.OrdinalIgnoreCase))
+            {
+                await StreamAsync(http, events, ct);
+                return Results.Empty;
+            }
+
+            var lines = new List<string>();
+            await foreach (var item in events)
+            {
+                if (item.Replace && lines.Count > 0)
+                {
+                    lines[^1] = item.Line;
+                }
+                else
+                {
+                    lines.Add(item.Line);
+                }
+            }
+
             return Results.Json(new { lines });
         });
+
         app.MapGet("/api/health", () => Results.Json(new
         {
             version = runtime.Version,
             startedAt = runtime.StartedAt,
+            service = service.Client.Connected,
         }));
-        app.MapGet("/api/status", async (bool? force, CancellationToken cancellationToken) =>
-            await ReadStatusAsync(cache, log, force == true, cancellationToken));
-        app.MapGet("/api/sites", async (CancellationToken cancellationToken) =>
+        app.MapGet("/api/service", async (CancellationToken ct) =>
         {
-            var read = await cache.ReadAsync(false, cancellationToken);
-            LogRead(log, read);
+            var info = await service.HelloAsync(ct);
+            return Results.Json(new
+            {
+                web = runtime.Version,
+                service = info.Version,
+                machineName = info.MachineName,
+                startedAt = info.StartedAt,
+                chunkBytes = uploads.ChunkBytes,
+            });
+        });
+        app.MapGet("/api/snapshot", async (bool? force, double? maxAge, CancellationToken ct) =>
+            Results.Json(await service.SnapshotAsync(force == true, maxAge, ct), StatusMapper.Json));
+        app.MapGet("/api/status", async (bool? force, CancellationToken ct) =>
+        {
+            var read = await service.SnapshotAsync(force == true, null, ct);
+            return read.Snapshot is null
+                ? Problem(read.Error)
+                : Results.Json(StatusMapper.Document(read.Snapshot, read.Stale, read.Error), StatusMapper.Json);
+        });
+        app.MapGet("/api/sites", async (CancellationToken ct) =>
+        {
+            var read = await service.SnapshotAsync(false, null, ct);
             if (read.Snapshot is null)
             {
                 return Problem(read.Error);
@@ -185,49 +359,40 @@ public static class OpsEndpoints
                 site = StatusMapper.One(site),
             }, StatusMapper.Json);
         });
-        app.MapGet("/api/app-pools", async (CancellationToken cancellationToken) =>
+        app.MapGet("/api/app-pools", async (CancellationToken ct) =>
         {
-            var read = await cache.ReadAsync(false, cancellationToken);
-            LogRead(log, read);
-            if (read.Snapshot is null)
-            {
-                return Problem(read.Error);
-            }
-
-            var document = StatusMapper.Document(read.Snapshot, read.Stale, read.Error);
-            return Results.Json(document, StatusMapper.Json);
+            var read = await service.SnapshotAsync(false, null, ct);
+            return read.Snapshot is null
+                ? Problem(read.Error)
+                : Results.Json(StatusMapper.Document(read.Snapshot, read.Stale, read.Error), StatusMapper.Json);
         });
         return app;
     }
 
-    private static async Task<IResult> ReadStatusAsync(SnapshotCache cache, FileLog log, bool force, CancellationToken cancellationToken)
+    private static async Task StreamAsync(HttpContext http, IAsyncEnumerable<DeployEvent> events, CancellationToken ct)
     {
-        var read = await cache.ReadAsync(force, cancellationToken);
-        LogRead(log, read);
-        if (read.Snapshot is null)
+        http.Features.Get<IHttpResponseBodyFeature>()?.DisableBuffering();
+        http.Response.ContentType = Ndjson + "; charset=utf-8";
+        http.Response.Headers.CacheControl = "no-cache";
+        await http.Response.StartAsync(ct);
+        try
         {
-            return Problem(read.Error);
+            await foreach (var item in events.WithCancellation(ct))
+            {
+                await WriteLineAsync(http, item, ct);
+            }
         }
-
-        return Results.Json(StatusMapper.Document(read.Snapshot, read.Stale, read.Error), StatusMapper.Json);
+        catch (Exception ex) when (ex is ServiceUnavailableException or HubException)
+        {
+            await WriteLineAsync(http, new DeployEvent(IisFailure.For(IisErrorCodes.ServiceUnavailable).Message, false), ct);
+        }
     }
 
-    private static void LogRead(FileLog log, SnapshotRead read)
+    private static async Task WriteLineAsync(HttpContext http, DeployEvent item, CancellationToken ct)
     {
-        if (read.FromCache)
-        {
-            return;
-        }
-
-        if (read.Snapshot is not null)
-        {
-            SnapshotLog.Write(log, read.Snapshot);
-        }
-
-        if (read.Error is IisFailure failure)
-        {
-            log.Write("Error", "Collection", $"硬性失败 {failure.Code}");
-        }
+        await JsonSerializer.SerializeAsync(http.Response.Body, item, StatusMapper.Json, ct);
+        await http.Response.Body.WriteAsync("\n"u8.ToArray(), ct);
+        await http.Response.Body.FlushAsync(ct);
     }
 
     private static IResult Problem(IisFailure? failure)
@@ -239,7 +404,17 @@ public static class OpsEndpoints
         return Results.Json(StatusMapper.ErrorBody(body), statusCode: status);
     }
 
+    private static IResult TargetResult(TargetSave saved) =>
+        saved.Error is null
+            ? Results.Json(new { id = saved.Id })
+            : Results.Json(new { message = saved.Error }, statusCode: StatusCodes.Status400BadRequest);
+
     private static bool IsAdmin(HttpContext http) => http.User.IsInRole("admin");
 
     private static string Actor(HttpContext http) => http.User.Identity?.Name ?? "";
+
+    private static string TerminalOf(HttpContext http) =>
+        http.Request.Headers[ServiceHub.TerminalHeader].ToString().Equals(TerminalKind.Desktop, StringComparison.OrdinalIgnoreCase)
+            ? TerminalKind.Desktop
+            : TerminalKind.Web;
 }

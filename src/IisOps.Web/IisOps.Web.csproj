@@ -8,7 +8,7 @@
     <FileVersion>0.1.0.0</FileVersion>
     <InformationalVersion>0.1.0</InformationalVersion>
     <Product>IIS Ops</Product>
-    <Description>本机 IIS 的只读仪表盘。</Description>
+    <Description>IIS Ops 的 Web 仪表盘。自身不操作 IIS，所有 IIS 与数据操作经 SignalR 交给 IisOps.Service。</Description>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <PublishAot>false</PublishAot>
@@ -16,7 +16,10 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\IisOps.Infrastructure\IisOps.Infrastructure.csproj" />
-    <ProjectReference Include="..\IisOps.Data\IisOps.Data.csproj" />
+    <ProjectReference Include="..\IisOps.Core\IisOps.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.SignalR.Client" Version="10.0.13" />
   </ItemGroup>
 </Project>

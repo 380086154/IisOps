@@ -38,6 +38,7 @@ public static class StatusMapper
         appPool = Pools(site),
         pid = Join(site.AttachedWorkers.Select(worker => worker.ProcessId.ToString(CultureInfo.InvariantCulture))),
         startedAt = Join(site.AttachedWorkers.Select(worker => worker.StartedAt?.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss zzz", CultureInfo.InvariantCulture) ?? DisplayStatusRules.Missing)),
+        ports = StatusTable.Ports(site),
         memory = MemoryText.Format(site.WorkingSetBytes),
         workingSetBytes = site.WorkingSetBytes,
         applications = site.Applications.Select(app => new
@@ -49,6 +50,7 @@ public static class StatusMapper
         bindings = site.BindingsRead
             ? site.Bindings.Select(binding => new { protocol = binding.Protocol, information = binding.Information }).ToArray()
             : null,
+        self = SelfSite.Is(site),
         workers = site.AttachedWorkers.Select(Worker).ToArray(),
     };
 
