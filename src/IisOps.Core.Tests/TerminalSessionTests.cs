@@ -108,7 +108,7 @@ public class TerminalSessionTests
         var session = new TerminalSession(provider, log);
 
         var help = await session.ExecuteAsync("help");
-        Assert.Contains("docker ps", Join(help), StringComparison.Ordinal);
+        Assert.Contains("iis ps", Join(help), StringComparison.Ordinal);
 
         var clear = await session.ExecuteAsync("clear");
         Assert.Equal(TerminalAction.Clear, clear.Action);
@@ -197,7 +197,7 @@ public class TerminalSessionTests
         {
         }
 
-        public IReadOnlyList<DeployPathEntry> DeployPaths() => [];
+        public IReadOnlyList<DeployItem> DeployPaths() => [];
 
         public Task<IReadOnlyList<string>> DeployAsync(DeployCall call, CancellationToken cancellationToken = default) =>
             Task.FromResult<IReadOnlyList<string>>([]);

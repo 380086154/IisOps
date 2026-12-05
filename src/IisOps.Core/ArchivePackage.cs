@@ -19,6 +19,8 @@ public sealed class ArchivePackage
 
     public bool HasDll { get; }
 
+    public IReadOnlyList<string> Skipped { get; private set; } = [];
+
     public bool HasWrapper => _wrapper is not null;
 
     public static ArchivePackage Open(string path)
@@ -49,6 +51,7 @@ public sealed class ArchivePackage
     {
         Directory.CreateDirectory(destination);
         var written = new List<string>();
+        var skipped = new List<string>();
         using var archive = OpenAt(_path);
         foreach (var entry in archive.Entries)
         {
@@ -74,6 +77,12 @@ public sealed class ArchivePackage
                 throw new InvalidDataException("压缩包里有逃出目标目录的路径。");
             }
 
+            if (DeployFiles.IsPreservedConfig(key))
+            {
+                skipped.Add(key);
+                continue;
+            }
+
             var target = Path.GetFullPath(Path.Combine(destination, key.Replace('/', Path.DirectorySeparatorChar)));
             var root = Path.GetFullPath(destination).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
             if (!target.StartsWith(root, StringComparison.OrdinalIgnoreCase))
@@ -93,6 +102,7 @@ public sealed class ArchivePackage
             written.Add(key);
         }
 
+        Skipped = skipped;
         return written;
     }
 

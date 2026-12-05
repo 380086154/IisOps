@@ -171,7 +171,7 @@ public static class CommandParser
           help
           clear
           exit
-        findstr 与 grep 相同。docker 开头的命令和对应的 iis 命令是同一件事，只是写法。ls 的 -a 与 --all 相同，会列出点文件和隐藏文件。-l 与 --long 相同，按长格式列出权限、链接数、所有者、组、大小和修改时间。短选项可以写在一起，例如 -la。权限位按目录、只读和常见可执行扩展名近似。ps 的 -a 与 --all 相同，默认隐藏 Stopped。--filter、-f、--f 相同，可以重复。同一字段取并集，不同字段同时满足。可用字段是 name、id、status。name 的值是正则。指定了 status 时不再套用默认的 Stopped 隐藏。表里有 Ports。inspect 打印站点和它用到的应用程序池在 IIS 中的配置，密码以 *** 代替。site 下的 applications 列出每个应用程序的 path 和 status。没有选区时，在站点名上右键打开发布菜单。在 Status 上右键可以查看这些应用程序。
+        findstr 与 grep 相同。docker 开头的命令和对应的 iis 命令是同一件事，只是写法。ls 的 -a 与 --all 相同，会列出点文件和隐藏文件。-l 与 --long 相同，按长格式列出权限、链接数、所有者、组、大小和修改时间。短选项可以写在一起，例如 -la。权限位按目录、只读和常见可执行扩展名近似。ps 的 -a 与 --all 相同，默认隐藏 Stopped。--filter、-f、--f 相同，可以重复。同一字段取并集，不同字段同时满足。可用字段是 name、id、status。name 的值是正则。指定了 status 时不再套用默认的 Stopped 隐藏。表里有 Ports。inspect 打印站点和它用到的应用程序池在 IIS 中的配置，密码以 *** 代替。site 下的 applications 列出每个应用程序的 path 和 status。没有选区时，在站点名上右键打开部署项，Explore 始终在最后。名称里的下划线是快捷键，例如 _Nuget 对应 N。在 Status 上右键可以查看这些应用程序。
         行末是 \ 时，回车续到下一行，不会立刻执行。引号里的规则与常见 shell 相同：单引号中的 \ 不续行。
         换目录的规则与 cmd 相同：不带 /d 时只改变当前盘里的目录，D: 再切到那个盘记住的位置。这些命令不启动 cmd.exe。
         history 显示最近 1000 条，!9 重放第 9 条。上下键翻阅同一份记录，关闭窗口后再打开还在。Tab 补全命令、路径和站点名。
@@ -780,6 +780,8 @@ public static class StatusTable
                 MemoryText.Format(site.WorkingSetBytes),
             ]);
     }
+
+    public static string Ports(SiteModel site) => PortText(site);
 
     private static string PortText(SiteModel site)
     {
