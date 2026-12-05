@@ -31,6 +31,7 @@
     document.addEventListener("click", (event) => {
       const button = event.target.closest && event.target.closest("[data-theme]");
       if (!button) return;
+      event.preventDefault();
       const light = !document.documentElement.classList.contains("light");
       store(light);
       paint(light);

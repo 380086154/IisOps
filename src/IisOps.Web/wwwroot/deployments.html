@@ -11,40 +11,202 @@
     <a href="/">站点</a>
     <strong>部署记录</strong>
     <a href="/users.html">用户</a>
-    <button data-theme type="button">浅色</button>
+    <a data-theme href="#">浅色</a>
   </header>
   <main class="panel wide">
+    <p id="notice" class="warn" hidden></p>
     <table>
       <thead>
-        <tr><th>时间</th><th>用户</th><th>站点</th><th>动作</th><th>结果</th><th>日志</th></tr>
+        <tr><th>时间</th><th>用户</th><th>终端</th><th>站点</th><th>站点 Id</th><th>动作</th><th>结果</th><th>日志</th></tr>
       </thead>
       <tbody id="rows"></tbody>
     </table>
-    <pre id="log"></pre>
+    <div class="pager">
+      <button id="prev" type="button">上一页</button>
+      <span id="page-label"></span>
+      <button id="next" type="button">下一页</button>
+      <span>每页</span>
+      <select id="page-size">
+        <option>10</option>
+        <option selected>20</option>
+        <option>50</option>
+        <option>100</option>
+        <option>500</option>
+      </select>
+    </div>
   </main>
+  <div id="viewer" class="modal" hidden>
+    <div class="dialog" role="dialog" aria-modal="true">
+      <header>
+        <strong>日志</strong>
+        <button id="viewer-close" type="button">关闭</button>
+      </header>
+      <pre id="log" class="viewer-text"></pre>
+    </div>
+  </div>
+  <div id="confirm" class="modal" hidden>
+    <div class="dialog confirm" role="dialog" aria-modal="true">
+      <div class="body">
+        <p id="confirm-text" class="site-title"></p>
+        <p class="muted">回车或空格确认，Esc 取消。</p>
+      </div>
+      <footer>
+        <button id="confirm-cancel" type="button">取消</button>
+        <button id="confirm-ok" type="button">确认</button>
+      </footer>
+    </div>
+  </div>
   <script>
     const rows = document.querySelector("#rows");
+    const notice = document.querySelector("#notice");
     const log = document.querySelector("#log");
+    const viewer = document.querySelector("#viewer");
+    const pageLabel = document.querySelector("#page-label");
+    const pageSize = document.querySelector("#page-size");
+    let menuOpen = false;
+    let page = 0;
+    document.querySelector("#viewer-close").addEventListener("click", () => { viewer.hidden = true; });
+    document.addEventListener("keydown", (event) => {
+      if (!document.querySelector("#confirm").hidden) return;
+      if (event.key === "Escape") viewer.hidden = true;
+    });
+    document.addEventListener("click", (event) => {
+      if (event.target.closest(".split")) return;
+      closeMenus();
+    });
+
+    function confirmBox(text) {
+      const modal = document.querySelector("#confirm");
+      document.querySelector("#confirm-text").textContent = text;
+      modal.hidden = false;
+      const ok = document.querySelector("#confirm-ok");
+      const cancel = document.querySelector("#confirm-cancel");
+      ok.focus();
+      return new Promise((resolve) => {
+        let settled = false;
+        function finish(value) {
+          if (settled) return;
+          settled = true;
+          modal.hidden = true;
+          ok.removeEventListener("click", onOk);
+          cancel.removeEventListener("click", onCancel);
+          document.removeEventListener("keydown", onKey, true);
+          resolve(value);
+        }
+        function onOk() { finish(true); }
+        function onCancel() { finish(false); }
+        function onKey(event) {
+          if (event.key === "Escape") { event.preventDefault(); finish(false); }
+          else if (event.key === "Enter" || event.key === " ") { event.preventDefault(); finish(true); }
+        }
+        ok.addEventListener("click", onOk);
+        cancel.addEventListener("click", onCancel);
+        document.addEventListener("keydown", onKey, true);
+      });
+    }
+
+    function closeMenus() {
+      menuOpen = false;
+      document.querySelectorAll(".split.open").forEach((node) => node.classList.remove("open"));
+    }
+
+    function placeMenu(menu, anchor) {
+      const rect = anchor.getBoundingClientRect();
+      const height = menu.offsetHeight || 48;
+      const below = rect.bottom + 4;
+      menu.style.right = `${Math.max(8, window.innerWidth - rect.right)}px`;
+      menu.style.left = "auto";
+      menu.style.top = `${below + height > window.innerHeight - 8 ? Math.max(8, rect.top - height - 4) : below}px`;
+    }
+
+    document.querySelector("#prev").addEventListener("click", () => {
+      if (page === 0) return;
+      page -= 1;
+      load();
+    });
+    document.querySelector("#next").addEventListener("click", () => {
+      page += 1;
+      load();
+    });
+    pageSize.addEventListener("change", () => {
+      page = 0;
+      load();
+    });
+
     async function load() {
-      const response = await fetch("/api/deployments");
-      const items = await response.json();
+      const take = Number(pageSize.value) || 20;
+      const response = await fetch(`/api/deployments?skip=${page * take}&take=${take}`);
+      const payload = await response.json().catch(() => null);
+      const items = payload && Array.isArray(payload.items) ? payload.items : null;
+      if (!response.ok || !items) {
+        notice.hidden = false;
+        notice.textContent = (payload && payload.message) || "部署记录没有读出来。";
+        rows.replaceChildren();
+        pageLabel.textContent = "";
+        return;
+      }
+      const total = Number(payload.total) || 0;
+      const pages = Math.max(1, Math.ceil(total / take));
+      if (page > pages - 1) {
+        page = pages - 1;
+        return load();
+      }
+      notice.hidden = true;
+      pageLabel.textContent = `第 ${page + 1} / ${pages} 页，共 ${total} 条`;
+      document.querySelector("#prev").disabled = page === 0;
+      document.querySelector("#next").disabled = page >= pages - 1;
       rows.replaceChildren(...items.map((item) => {
         const row = document.createElement("tr");
-        const cells = [item.createdAt, item.actor || "桌面端", item.siteName, item.target, item.succeeded ? "成功" : "失败"];
+        const cells = [item.createdAt, item.actor || "—", item.terminal || "—", item.siteName, item.siteId || "—", item.target, item.succeeded ? "成功" : "失败"];
         cells.forEach((value) => {
           const cell = document.createElement("td");
           cell.textContent = value;
           row.append(cell);
         });
         const action = document.createElement("td");
-        const button = document.createElement("button");
-        button.type = "button";
-        button.textContent = "查看";
-        button.addEventListener("click", async () => {
+        action.className = "ops";
+        const wrap = document.createElement("div");
+        wrap.className = "split";
+        const view = document.createElement("a");
+        view.href = "#";
+        view.textContent = "查看";
+        view.addEventListener("click", async (event) => {
+          event.preventDefault();
           const text = await fetch(`/api/deployments/${item.id}/log`);
           log.textContent = text.ok ? await text.text() : "没有找到日志文件。";
+          viewer.hidden = false;
         });
-        action.append(button);
+        const caret = document.createElement("a");
+        caret.href = "#";
+        caret.className = "caret";
+        caret.textContent = "▾";
+        const menu = document.createElement("div");
+        menu.className = "menu";
+        const again = document.createElement("a");
+        again.href = "#";
+        again.textContent = "重新部署";
+        again.addEventListener("click", async (event) => {
+          event.preventDefault();
+          closeMenus();
+          if (!await confirmBox(`确认重新部署 ${item.siteName} 的 ${item.target}？`)) return;
+          const result = await fetch(`/api/deployments/${item.id}/redeploy`, { method: "POST", headers: { "X-IisOps-Terminal": "Web" } });
+          const body = await result.json().catch(() => ({}));
+          log.textContent = (body.lines || [body.message || result.statusText]).join("\n");
+          viewer.hidden = false;
+          load();
+        });
+        caret.addEventListener("click", (event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          const open = !wrap.classList.contains("open");
+          closeMenus();
+          wrap.classList.toggle("open", open);
+          menuOpen = open;
+          if (open) placeMenu(menu, caret);
+        });
+        menu.append(again);
+        wrap.append(view, caret, menu);
+        action.append(wrap);
         row.append(action);
         return row;
       }));

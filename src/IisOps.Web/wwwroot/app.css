@@ -19,6 +19,8 @@ html.light {
   --muted: #5c5c5c;
   --line: #d0d0d0;
   --panel: #ffffff;
+  --idle: #8a6200;
+  --unknown: #8a6200;
 }
 
 .theme-float { position: fixed; top: 12px; right: 16px; z-index: 2; }
@@ -34,9 +36,8 @@ body {
   font: 14px/1.45 "Segoe UI", sans-serif;
 }
 
-header, .filters, #counts, #banner {
-  padding: 12px 16px;
-}
+.filters { padding: 0px 16px 12px 16px; }
+header, #banner { padding: 12px 16px; }
 
 header {
   display: flex;
@@ -50,19 +51,36 @@ h1 { margin: 0; font-size: 20px; }
 
 #meta, #banner { margin: 0; color: var(--muted); }
 
-#banner { color: var(--stop); }
-
+#banner { display: block; height: 48px; overflow: auto; color: var(--stop); white-space: pre-wrap; }
+#search { width: 30%; }
 .tools, .filters { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-
+#deploy-url { width: 90%; }
 button, input, select {
-  background: var(--panel);
-  color: var(--fg);
-  border: 1px solid var(--line);
-  border-radius: 4px;
-  padding: 6px 8px;
+    background: var(--panel);
+    color: var(--fg);
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    padding: 6px 8px;
+    cursor: pointer;
 }
 
 #counts { display: flex; gap: 16px; flex-wrap: wrap; }
+#counts button {
+  background: transparent;
+  border: none;
+  padding: 0;
+  font: inherit;
+  color: var(--fg);
+  cursor: pointer;
+}
+#counts button.Running { color: var(--prompt); }
+#counts button.Idle { color: var(--idle); }
+#counts button.Mixed,
+#counts button.Starting { color: var(--mixed); }
+#counts button.Stopped,
+#counts button.Stopping { color: var(--stop); }
+#counts button.Unknown { color: var(--unknown); }
+#counts button.picked { text-decoration: underline; text-underline-offset: 3px; }
 
 .table-wrap { overflow-x: auto; padding: 0 16px 24px; }
 
@@ -72,7 +90,8 @@ th, td { text-align: left; padding: 8px; border-bottom: 1px solid var(--line); v
 
 th { cursor: pointer; white-space: nowrap; }
 
-tr.main { cursor: pointer; }
+tr.main { cursor: default; }
+.pager { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 0 0 12px; }
 
 tr.detail td { background: var(--panel); }
 
@@ -82,12 +101,104 @@ tr.detail td { background: var(--panel); }
 .Stopped, .Stopping { color: var(--stop); }
 .Unknown { color: var(--unknown); }
 
-a { color: inherit; margin-right: 12px; }
-.panel { max-width: 420px; margin: 48px auto; display: grid; gap: 12px; padding: 0 16px; }
+header a, .panel > a { color: inherit; margin-right: 12px; text-decoration: none; cursor: pointer; }
+.ops a, .menu a { color: inherit; margin: 0; text-decoration: none; cursor: pointer; }
+.panel { max-width: 420px; margin: 30px auto; display: grid; gap: 12px; padding: 0 16px; }
 .panel.wide { max-width: 960px; }
 .panel label { display: grid; gap: 4px; }
 .actions { display: flex; gap: 8px; margin-top: 12px; }
-pre { white-space: pre-wrap; }
+pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.ops { display: flex; gap: 14px; align-items: center; white-space: nowrap; }
+.split { position: relative; display: inline-flex; gap: 2px; align-items: center; }
+.split .caret { padding-inline: 2px; }
+.split .menu {
+  display: none;
+  position: fixed;
+  z-index: 40;
+  min-width: 148px;
+  padding: 4px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+.split.open .menu { display: grid; }
+.menu a { display: block; padding: 6px 8px; border-radius: 4px; }
+.menu a:hover { background: var(--line); }
+.menu a.disabled, a.disabled { opacity: 0.4; pointer-events: none; }
+button:disabled { opacity: 0.4; cursor: default; }
+.modal {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgba(0, 0, 0, 0.45);
+}
+.modal[hidden] { display: none; }
+.dialog {
+  width: min(760px, 100%);
+  max-height: calc(100vh - 48px);
+  overflow: auto;
+  background: var(--bg);
+  color: var(--fg);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.dialog header, .dialog footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 12px 16px; }
+.dialog header { border-bottom: 1px solid var(--line); }
+.dialog footer { border-top: 1px solid var(--line); justify-content: flex-end; }
+.dialog .body { padding: 16px; display: grid; gap: 8px; }
+.muted { color: var(--muted); margin: 0; }
+.site-title { margin: 0; font-size: 20px; }
+.target-grid { display: flex; flex-wrap: wrap; align-items: stretch; gap: 8px; }
+.target-card { width: min(280px, 100%); padding: 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); display: flex; flex-direction: column; gap: 6px; }
+.target-card.selected { border-color: var(--mixed); }
+.target-tools { display: flex; align-items: center; gap: 12px; margin-top: auto; }
+.target-tools .links { display: inline-flex; gap: 12px; }
+.target-tools .restart { margin-left: auto; }
+.target-tools a, .file-row a { color: var(--mixed); text-decoration: none; cursor: pointer; }
+.drop-zone {
+  min-height: 180px;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  padding: 12px;
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  cursor: pointer;
+}
+.drop-zone .hint { text-align: center; display: grid; gap: 6px; }
+.file-list { list-style: none; margin: 0; padding: 0 10px 0 0; max-height: 220px; overflow: auto; }
+.file-row { display: grid; grid-template-columns: minmax(0, 1fr) 88px auto; gap: 12px; align-items: center; padding: 4px 0; }
+.file-row span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-row .size { text-align: right; font-variant-numeric: tabular-nums; color: var(--muted); }
+.dialog.confirm { width: min(460px, 100%); }
+#confirm { z-index: 40; }
+.warn { color: var(--unknown); }
+.viewer-text {
+  margin: 16px;
+  max-height: 70vh;
+  overflow-x: hidden;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+#pending { z-index: 30; }
+#pending .dialog { width: min(720px, 100%); }
+#action-log {
+  margin: 0 16px 16px;
+  max-height: 280px;
+  overflow: auto;
+  background: var(--panel);
+  padding: 8px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+#deploy-log { min-height: 120px; max-height: 180px; overflow: auto; background: var(--panel); padding: 8px; }
 
 @media (max-width: 700px) {
   table { min-width: 560px; }

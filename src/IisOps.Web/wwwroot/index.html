@@ -15,43 +15,109 @@
     </div>
     <div class="tools">
       <label><input id="auto" type="checkbox" checked /> 5 秒刷新</label>
-      <button id="refresh" type="button">刷新</button>
+      <a id="refresh" href="#">刷新</a>
       <a href="/deployments.html">部署记录</a>
       <a href="/users.html">用户</a>
-      <button id="logout" type="button">退出</button>
-      <button data-theme type="button">浅色</button>
+      <a id="logout" href="#">退出</a>
+      <a data-theme href="#">浅色</a>
     </div>
   </header>
-  <p id="banner" hidden></p>
-  <section id="counts"></section>
+  <p id="banner"></p>  
   <div class="filters">
-    <input id="search" type="search" placeholder="搜索站点名称" />
-    <select id="status">
-      <option value="">全部状态</option>
-      <option>Running</option>
-      <option>Idle</option>
-      <option>Stopped</option>
-      <option>Mixed</option>
-      <option>Starting</option>
-      <option>Stopping</option>
-      <option>Unknown</option>
-    </select>
+      <input id="search" type="search" placeholder="搜索站点名称" />
+      <section id="counts"></section>
   </div>
   <div class="table-wrap">
     <table>
       <thead>
         <tr>
           <th data-sort="name">Site Name</th>
+          <th data-sort="id">Site ID</th>
           <th data-sort="status">Status</th>
           <th data-sort="uptime">Uptime</th>
           <th data-sort="appPool">App Pool</th>
           <th data-sort="pid">PID</th>
+          <th data-sort="ports">Ports</th>
+          <th data-sort="startedAt">Started At</th>
           <th data-sort="memory">Memory</th>
+          <th>Operations</th>
         </tr>
       </thead>
       <tbody id="rows"></tbody>
     </table>
   </div>
+  <div id="viewer" class="modal" hidden>
+    <div class="dialog" role="dialog" aria-modal="true">
+      <header>
+        <strong id="viewer-title">日志</strong>
+        <button id="viewer-close" type="button">关闭</button>
+      </header>
+      <pre id="viewer-text" class="viewer-text"></pre>
+    </div>
+  </div>
+  <div id="deploy-dialog" class="modal" hidden>
+    <div class="dialog" role="dialog" aria-modal="true">
+      <header>
+        <strong>Deploy</strong>
+        <button id="deploy-close" type="button">✕</button>
+      </header>
+      <div class="body">
+        <p class="muted">Target Site</p>
+        <p id="deploy-site" class="site-title"></p>
+        <p class="muted">Deployment Target</p>
+        <div id="deploy-targets" class="target-grid"></div>
+        <div class="tools">
+          <button id="target-add" type="button">新增</button>
+          <span class="muted">名称里的 _ 是快捷键，例如 _Backend 对应 B。从左到右就是菜单从上到下。</span>
+        </div>
+        <div id="drop-zone" class="drop-zone">
+          <div class="hint">
+            <strong>把文件或文件夹拖到这里</strong>
+            <span class="muted">单个压缩包会解压覆盖。多个文件或文件夹按原样覆盖。确认后才上传。可以继续拖入。</span>
+          </div>
+          <ul id="deploy-files" class="file-list"></ul>
+        </div>
+        <div class="tools">
+          <button id="pick-files" type="button">选择文件</button>
+          <button id="pick-folder" type="button">选择文件夹</button>
+        </div>
+        <p id="deploy-warn" class="warn" hidden>其中的压缩包不会解压，会按文件直接覆盖。</p>
+        <label>或填写 URL<input id="deploy-url" type="url" /></label>
+        <p class="muted">分卷地址从 .001 一直下载到最后一卷。文件和 URL 填一个。</p>
+        <p class="muted">日志</p>
+        <pre id="deploy-log"></pre>
+      </div>
+      <footer>
+        <button id="deploy-cancel" type="button">Cancel</button>
+        <button id="deploy-go" type="button">Deploy</button>
+      </footer>
+    </div>
+  </div>
+  <div id="confirm" class="modal" hidden>
+    <div class="dialog confirm" role="dialog" aria-modal="true">
+      <div class="body">
+        <p id="confirm-text" class="site-title"></p>
+        <p class="muted">回车或空格确认，Esc 取消。</p>
+      </div>
+      <footer>
+        <button id="confirm-cancel" type="button">取消</button>
+        <button id="confirm-ok" type="button">确认</button>
+      </footer>
+    </div>
+  </div>
+  <div id="pending" class="modal" hidden>
+    <div class="dialog">
+      <div class="body">
+        <p id="pending-text" class="site-title"></p>
+      </div>
+      <pre id="action-log" hidden></pre>
+      <footer id="pending-footer" hidden>
+        <button id="pending-close" type="button">关闭</button>
+      </footer>
+    </div>
+  </div>
+  <input id="file-input" type="file" multiple hidden />
+  <input id="folder-input" type="file" webkitdirectory hidden />
   <script src="app.js"></script>
 </body>
 </html>
