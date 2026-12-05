@@ -102,8 +102,12 @@ public sealed class OpsDatabase : IDeployPathStore, IDeploymentStore
             var folder = Path.GetDirectoryName(full);
             if (!string.IsNullOrEmpty(folder))
             {
-                Directory.CreateDirectory(folder);
-            }
+                var existing = note.Append && note.Id > 0
+                    ? db.Deployments.FirstOrDefault(item => item.Id == note.Id)
+                    : null;
+
+                var id = existing?.Id ?? (note.Id > 0 ? note.Id : Snowflake.Next());
+                var now = DateTimeOffset.Now;
 
             File.WriteAllLines(full, note.Lines);
             Use(db =>
