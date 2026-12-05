@@ -1,7 +1,7 @@
+using System.Globalization;
+using System.Numerics;
 using System.Reflection;
 using IisOps.Core;
-using IisOps.Data;
-using IisOps.Infrastructure;
 using IisOps.Web;
 using Microsoft.AspNetCore.Authentication.Cookies;
 
@@ -27,24 +27,49 @@ builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationSc
         options.Cookie.Name = "iisops";
     });
 builder.Services.AddAuthorization();
-var app = builder.Build();
+
 var log = new FileLog(Path.Combine(AppContext.BaseDirectory, "logs"));
-StartupLog.Write(log, ProductVersion());
-var database = OpsDatabase.Open();
-if (database.InitialAdminFile is { } adminFile)
+log.Write("Information", "Startup", $"产品版本 {ProductVersion()}");
+log.Write("Information", "Startup", $"运行时 {System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription}");
+
+var serviceUrl = builder.Configuration["IisOpsService:Url"];
+if (string.IsNullOrWhiteSpace(serviceUrl))
 {
-    log.Write("Information", "Auth", $"已创建管理员，初始密码写在 {adminFile}");
+    serviceUrl = "http://127.0.0.1:5090";
 }
 
-var provider = new IisStatusProvider(log);
-var cache = new SnapshotCache(provider);
-var sites = new IisSiteOperations(log, database, database);
+var serviceKey = ServiceKey.Resolve(builder.Configuration["IisOpsService:Key"], AppPaths.ServiceKeyFile, create: false);
+if (serviceKey is null)
+{
+    log.Write("Warning", "Service", $"没有配置 IisOpsService:Key，也读不到 {AppPaths.ServiceKeyFile}。连接服务端会被拒绝。");
+}
+
+var storage = builder.Configuration["StorageUrl"];
+var uploads = new UploadStore(
+    string.IsNullOrWhiteSpace(storage) ? AppPaths.DeployFilesDirectory : storage,
+    Number(builder.Configuration["Upload:ChunkBytes"], 1024 * 1024),
+    Number(builder.Configuration["Upload:MaxBytes"], 4L * 1024 * 1024 * 1024),
+    TimeSpan.FromDays(Number(builder.Configuration["Upload:RetentionDays"], 3)),
+    log);
+log.Write("Information", "Upload", $"存储目录 {uploads.Root} 切片字节={uploads.ChunkBytes.ToString(CultureInfo.InvariantCulture)}");
+var client = new ServiceClient(serviceUrl, serviceKey, log);
+builder.Services.AddSingleton(uploads);
+builder.Services.AddHostedService<UploadSweeper>();
+
+var app = builder.Build();
 var startedAt = DateTimeOffset.Now;
 
 app.UseAuthentication();
 app.UseAuthorization();
 app.Use(async (context, next) =>
 {
+    var port = context.Request.Host.Port ?? 0;
+    if (port <= 0)
+    {
+        port = context.Connection.LocalPort;
+    }
+
+    SelfSite.Remember(port, context.Request.Host.Host);
     var path = context.Request.Path.Value ?? "";
     var open = path.EqualsAnyIgnoreCase("/login", "/api/login")
         || path.StartsWith("/login.", StringComparison.OrdinalIgnoreCase)
@@ -66,11 +91,19 @@ app.Use(async (context, next) =>
 });
 app.UseDefaultFiles();
 app.UseStaticFiles();
-app.MapOpsEndpoints(new OpsRuntime(database, cache, sites, log, startedAt, ProductVersion()));
+app.MapOpsEndpoints(new OpsRuntime(new IisService(client), uploads, log, startedAt, ProductVersion()));
 
-app.Lifetime.ApplicationStopping.Register(log.Dispose);
+app.Lifetime.ApplicationStopping.Register(() =>
+{
+    client.DisposeAsync().AsTask().GetAwaiter().GetResult();
+    log.Dispose();
+});
 app.Run();
 return 0;
+
+static T Number<T>(string? text, T fallback)
+    where T : struct, INumber<T> =>
+    T.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var value) && value > T.Zero ? value : fallback;
 
 static string ProductVersion()
 {
