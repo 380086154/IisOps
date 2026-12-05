@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using IisOps.Core;
 using Microsoft.Web.Administration;
 
@@ -28,8 +29,18 @@ public sealed class IisSiteOperations : ISiteOperations
             return stopped;
         }
 
+        // pool.Stop() 返回时工作进程可能还在退出。立刻 Start 会失败，池就停在 Stopping。
+        var lines = new List<string>(stopped.Lines);
+        var pending = !IsFullyStopped(siteName);
+        var settled = pending ? WaitUntilStopped(siteName, ShutdownLimit(siteName)) : true;
+        if (pending)
+        {
+            lines.Add(settled ? "站点和应用程序池已经停止。" : "等待停止超时，仍会尝试启动。");
+        }
+
         var started = StartSite(siteName);
-        return Warm(siteName, new SiteChange(started.Ok, [.. stopped.Lines, .. started.Lines]));
+        lines.AddRange(started.Lines);
+        return Warm(siteName, new SiteChange(started.Ok, lines));
     }
 
     public string ResolveSite(string nameOrId)
@@ -67,26 +78,26 @@ public sealed class IisSiteOperations : ISiteOperations
         return new SiteChange(true, [.. change.Lines, "已发起站点预热请求。"]);
     }
 
-    private SiteChange StartSite(string siteName) => Run(siteName, static (manager, site, lines) =>
+    private SiteChange StartSite(string siteName) => Run(siteName, (manager, site, lines) =>
     {
         foreach (var poolName in PoolNames(site))
         {
             var pool = manager.ApplicationPools[poolName];
-            if (pool is null || pool.State == ObjectState.Started)
+            if (pool is null)
             {
                 continue;
             }
 
-            pool.Start();
-            lines.Add($"已启动应用程序池：{pool.Name}。");
+            if (BecomeStarted(() => pool.State, () => pool.Start()))
+            {
+                lines.Add($"已启动应用程序池：{pool.Name}。");
+            }
         }
 
-        if (site.State != ObjectState.Started)
+        if (BecomeStarted(() => site.State, () => site.Start()))
         {
-            site.Start();
+            lines.Add($"已启动站点：{site.Name}。");
         }
-
-        lines.Add($"已启动站点：{site.Name}。");
     });
 
     public SiteChange Stop(string siteName) => Run(siteName, static (manager, site, lines) =>
@@ -180,9 +191,70 @@ public sealed class IisSiteOperations : ISiteOperations
         }
     }
 
-    public void SetDeployPath(string siteName, bool frontend, string path) => _paths.Set(siteName, RootPath(siteName), frontend, path);
+    public string? DeployPath(string siteName, bool frontend) =>
+        DeployTargetRules.PathOf(Targets(SiteId(siteName)), frontend);
 
-    public IReadOnlyList<DeployPathEntry> DeployPaths() => _paths.All();
+    public void SetDeployPath(string siteName, bool frontend, string path)
+    {
+        var siteId = SiteId(siteName);
+        var updated = DeployTargetRules.WithPath(Targets(siteId), frontend, path);
+        var wanted = frontend ? DeployTargetRules.FrontendName : DeployTargetRules.BackendName;
+        var target = DeployTargetRules.Find(updated, wanted);
+        if (target is not null)
+        {
+            SaveTarget(siteId, target);
+        }
+    }
+
+    public IReadOnlyList<DeployItem> DeployPaths() => _paths.All();
+
+    public IReadOnlyList<DeployTarget> Targets(long siteId) =>
+        siteId == 0 ? [] : _paths.ForSite(siteId).Select(item => item.Target).ToArray();
+
+    public TargetSave SaveTarget(long siteId, DeployTarget target)
+    {
+        if (target.Id > 0 && siteId == 0)
+        {
+            var existing = _paths.FindItem(target.Id);
+            if (existing is null)
+            {
+                return new TargetSave(0, "没有这条部署项。");
+            }
+
+            siteId = existing.SiteId;
+        }
+
+        var siteName = NameOf(siteId);
+        if (siteName is null)
+        {
+            return new TargetSave(0, "找不到这个站点。");
+        }
+
+        return _paths.Save(target.Id, siteId, siteName, target);
+    }
+
+    public string? ReorderTargets(IReadOnlyList<TargetOrder> items) => _paths.Reorder(items);
+
+    public bool DeleteTarget(long id) => id > 0 && _paths.Delete(id);
+
+    private string? NameOf(long siteId)
+    {
+        if (siteId == 0)
+        {
+            return null;
+        }
+
+        try
+        {
+            using var manager = new ServerManager();
+            return manager.Sites.FirstOrDefault(site => site.Id == siteId)?.Name;
+        }
+        catch (Exception ex)
+        {
+            _log.Write("Error", "Site", FailureClassification.Classify(ex).Code);
+            return null;
+        }
+    }
 
     public IReadOnlyList<string> SiteNames()
     {
@@ -249,6 +321,11 @@ public sealed class IisSiteOperations : ISiteOperations
         var target = string.IsNullOrWhiteSpace(call.Target)
             ? call.StopSite ? "backend" : "frontend"
             : call.Target;
+        var recordedArchive = BatchFolder(call) ?? call.ArchivePath;
+        if (recordedArchive.Length > 500 && call.Files is not { Count: > 0 })
+        {
+            recordedArchive = recordedArchive[..500];
+        }
 
         IReadOnlyList<string> Finish(bool warm = false)
         {
@@ -265,12 +342,16 @@ public sealed class IisSiteOperations : ISiteOperations
                     call.SiteName,
                     target,
                     call.Destination,
-                    call.ArchivePath,
+                    recordedArchive,
                     succeeded,
                     fileCount,
                     watch.Elapsed.TotalSeconds,
                     call.Actor,
-                    lines.ToArray()));
+                    lines.ToArray(),
+                    call.Terminal,
+                    call.DeploymentId,
+                    call.AppendLog,
+                    SiteId(call.SiteName)));
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
@@ -281,11 +362,22 @@ public sealed class IisSiteOperations : ISiteOperations
         }
 
         _log.Write("Information", "Deploy", "开始");
-        Emit(DeployText.Command(call.SiteName, call.ArchivePath, target, call.Destination));
+        var sourceText = call.Files is { Count: > 0 } staged
+            ? $"{staged.Count.ToString(CultureInfo.InvariantCulture)} 个文件"
+            : call.ArchivePath;
+        Emit(DeployText.Command(call.SiteName, sourceText, target, call.Destination));
         Emit($"已定位站点目录：{call.Destination}。");
         var archivePath = call.ArchivePath;
         try
         {
+            if (call.Files is { Count: > 0 })
+            {
+                var (ok, count) = await CopyFilesAsync(call, Emit, cancellationToken).ConfigureAwait(false);
+                fileCount = count;
+                succeeded = ok;
+                return Finish(ok);
+            }
+
             if (ArchiveUrls.IsRemote(archivePath))
             {
                 try
@@ -349,6 +441,11 @@ public sealed class IisSiteOperations : ISiteOperations
                     return Finish();
                 }
 
+                if (!WaitUntilStopped(call.SiteName, ShutdownLimit(call.SiteName)))
+                {
+                    Emit("等待停止超时，仍会尝试覆盖并启动。");
+                }
+
                 restart = true;
             }
 
@@ -374,14 +471,21 @@ public sealed class IisSiteOperations : ISiteOperations
             {
                 Emit("正在执行解压覆盖：");
                 var written = package.ExtractTo(call.Destination, cancellationToken);
+                foreach (var file in package.Skipped)
+                {
+                    Emit($"已跳过配置文件：{file}");
+                }
+
                 foreach (var file in written)
                 {
                     Emit($"覆盖文件：{file}");
                 }
 
                 fileCount = written.Count;
-                succeeded = true;
-                Emit($"部署完成，共覆盖 {written.Count.ToString(CultureInfo.InvariantCulture)} 个文件。");
+                succeeded = written.Count > 0 || package.Skipped.Count > 0;
+                Emit(written.Count == 0 && package.Skipped.Count > 0
+                    ? "没有需要覆盖的文件，配置文件已保留。"
+                    : $"部署完成，共覆盖 {written.Count.ToString(CultureInfo.InvariantCulture)} 个文件。");
                 _log.Write("Information", "Deploy", $"完成 文件数={written.Count.ToString(CultureInfo.InvariantCulture)}");
             }
             catch (OperationCanceledException)
@@ -538,7 +642,9 @@ public sealed class IisSiteOperations : ISiteOperations
         catch (Exception ex)
         {
             _log.WriteException(ex);
-            lines.Add(FailureClassification.Classify(ex).Message);
+            var actual = FailureClassification.Unwrap(ex);
+            var detail = actual.Message.Replace('\r', ' ').Replace('\n', ' ').Trim();
+            lines.Add($"操作没有完成。类型={actual.GetType().Name} HResult=0x{actual.HResult:X8} {detail}");
             return new SiteChange(false, lines);
         }
     }
@@ -856,6 +962,35 @@ public sealed class IisSiteOperations : ISiteOperations
         }
 
         return rows;
+    }
+
+    private static string? BatchFolder(DeployCall call)
+    {
+        if (call.Files is not { Count: > 0 } files)
+        {
+            return null;
+        }
+
+        string? batch = null;
+        foreach (var file in files)
+        {
+            var folder = UploadBatch.RootOf(file.SourcePath);
+            if (string.IsNullOrWhiteSpace(folder))
+            {
+                return null;
+            }
+
+            if (batch is null)
+            {
+                batch = folder;
+            }
+            else if (!batch.Equals(folder, StringComparison.OrdinalIgnoreCase))
+            {
+                return null;
+            }
+        }
+
+        return batch;
     }
 
     private static IEnumerable<string> PoolNames(Site site) =>
