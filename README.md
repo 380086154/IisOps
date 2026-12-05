@@ -8,11 +8,24 @@ IIS Ops 在一台 Windows 机器上查看和管理本机 IIS 站点。它回答�
 
 | 程序 | 作用 |
 | --- | --- |
-| `IisOps.Desktop` | 桌面终端。日常操作从这里开始 |
-| `IisOps.Web` | 本机环回页面，默认 `http://127.0.0.1:5080`。可看站点、部署记录和用户，也可以重启和部署 |
+| `IisOps.Desktop` | 桌面终端。日常操作从这里开始。默认管理本机 IIS，也可以在 Settings 里切到“服务端执行” |
+| `IisOps.Service` | Windows 服务，以 LocalSystem 运行。所有 IIS 操作和 `Data` 数据库都在这里，通过 SignalR（`/hubs/iis`，默认 `http://127.0.0.1:5090`）给 Web 使用 |
+| `IisOps.Web` | 网页，默认 `http://127.0.0.1:5080`。可看站点、部署记录和用户，也可以重启和部署。它自己不碰 IIS，也不碰数据库，全部转给 `IisOps.Service` |
 | `IisOps.Probe` | 命令行采集。把结果写入自己的 `logs`，用来确认这台机器读得了 IIS |
 
-桌面和 Web 的重启、部署都直接调用本机 IIS，不经过对方进程。远程桌面注销后，只要承载 Web 的 IIS 站点还在，Web 里的重启仍然可以做。
+Web 站点不需要管理员权限的应用程序池。重启、部署由 `IisOps.Service` 执行，所以通过 Web 部署 Web 自己也能完成：Web 停下时，服务仍在把文件覆盖完并重新启动站点。
+
+Web 和 Service 可以不在同一台机器（例如 Web 放在 nginx 后面）。这时在 Web 的 `appsettings.json` 里把 `IisOpsService:Url` 指向服务所在机器，并把服务 `appsettings.json` 里的 `Urls` 改成那台机器能访问的地址，两边配置同一个 `Key`。
+
+### 服务端执行
+
+桌面右上角 ▾ 菜单里的 Settings 可以启用“服务端执行”，填写 IisOps.Web 地址（从浏览器复制）和 Web 帐号。点“应用”后，所有选项卡关闭，重新打开一个终端，第一行显示是否连上：
+
+- 启用时，`iis ps`、`stats`、启停、`inspect`、部署和部署路径都经 IisOps.Web 交给服务器上的 IisOps.Service，数据写在服务端的 `Data` 里。本机这时只是一个终端。连不上时命令直接报错，不会改用本机数据。
+- 本地压缩包会按切片（默认 1 MiB）上传到 Web 的 `StorageUrl`，再由服务端部署，几百 MB 的包也不会撞上 IIS 或 nginx 的请求大小限制。部署目录是服务器上的路径，在部署窗口里手动填写。
+- 关闭后回到本机环境，功能和以前一样。
+
+`cd`、`ls` 仍然浏览本机目录，方便挑选要上传的压缩包。
 
 ## 命令
 
@@ -69,10 +82,12 @@ exit
 
 发布相关的数据库是这台机器上各程序共用的，这样换人登录也能看到同一份部署记录。
 
-- 发布后，数据库在 `IisOps.Desktop`、`IisOps.Web`、`IisOps.Probe` 上一级的 `Data` 目录，文件是 `iisops.db`，部署日志在同目录的 `deploy-logs`。
+- 发布后，数据库在 `IisOps.Desktop`、`IisOps.Service`、`IisOps.Probe` 上一级的 `Data` 目录，文件是 `iisops.db`，部署日志在同目录的 `deploy-logs`。Web 不直接读写数据库。
+- Web 与 Service 的共享密钥默认是 `Data\service.key`，由服务第一次启动时生成。两者不在同一台机器时，改为在两边的 `appsettings.json` 里写同一个 `Key`。
+- Web 上传的压缩包放在 `StorageUrl`（默认 `C:\inetpub\wwwroot\IisOps\Data\deploy-files`），可以改成局域网共享路径，只要服务也能读到。超过 `Upload:RetentionDays`（默认 3 天）的上传会被清理。
 - 从仓库里的 `src\IisOps.*` 启动时，数据库在仓库的 `docs\Data`。这个目录不进版本库。
 
-命令历史和窗口大小仍是每个人自己的，写在 `%LocalAppData%\IisOps\`。
+命令历史、窗口大小和桌面端设置（`settings.json`，密码用 DPAPI 加密）仍是每个人自己的，写在 `%LocalAppData%\IisOps\`。
 
 ## 运行要求
 
@@ -88,12 +103,15 @@ exit
 dotnet test src/IisOps.sln
 dotnet publish src/IisOps.Desktop/IisOps.Desktop.csproj -c Release -r win-x64 --self-contained true
 dotnet publish src/IisOps.Web/IisOps.Web.csproj -c Release -r win-x64 --self-contained true
+dotnet publish src/IisOps.Service/IisOps.Service.csproj -c Release -r win-x64 --self-contained true
 dotnet publish src/IisOps.Probe/IisOps.Probe.csproj -c Release -r win-x64 --self-contained true
 ```
 
-发布目录是自包含的 `win-x64` 文件夹，不是单文件，也不使用 Native AOT。把 `IisOps.Desktop`、`IisOps.Web`、`IisOps.Probe` 放到同一层，并在它们旁边放 `Data`。
+发布目录是自包含的 `win-x64` 文件夹，不是单文件，也不使用 Native AOT。把 `IisOps.Desktop`、`IisOps.Web`、`IisOps.Service`、`IisOps.Probe` 放到同一层，并在它们旁边放 `Data`。
 
-Web 只监听环回地址。用环境变量 `ASPNETCORE_URLS` 可以改端口，但不能改成非环回地址。页面有登录。第一次启动如果没有用户，会在 `Data` 里写 `initial-admin.txt`。
+在服务的发布目录里用提升后的 PowerShell 运行 `.\install-service.ps1` 注册并启动服务，`.\install-service.ps1 -Uninstall` 删除。
+
+Web 自己启动时只监听环回地址。用环境变量 `ASPNETCORE_URLS` 可以改端口，但不能改成非环回地址。要让其他电脑上的桌面端使用服务端执行，把 Web 部署到 IIS（或放在 nginx 后面），由站点绑定决定对外地址。页面有登录。第一次启动如果没有用户，会在 `Data` 里写 `initial-admin.txt`。
 
 探测程序不接受采集参数。`IisOps.Probe --help` 只打印说明。
 
@@ -106,6 +124,7 @@ Web 只监听环回地址。用环境变量 `ASPNETCORE_URLS` 可以改端口，
 | 2 | IisNotInstalled | 找不到 IIS 管理组件，或本机没有安装 IIS |
 | 3 | AccessDenied | 读不到 IIS 配置 |
 | 4 | WasNotRunning | 配置也许可读，但运行时状态不可读 |
+| 5 | ServiceUnavailable | 连不上 IisOps.Service 或 IisOps.Web（Web 和服务端执行模式下出现） |
 
 硬性失败不会被报告成“没有站点”。
 
