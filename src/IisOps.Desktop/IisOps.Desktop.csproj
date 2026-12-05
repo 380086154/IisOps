@@ -10,7 +10,7 @@
     <FileVersion>0.1.0.0</FileVersion>
     <InformationalVersion>0.1.0</InformationalVersion>
     <Product>IIS Ops</Product>
-    <Description>本机 IIS 的终端窗口。直接读取 IIS，不经过 Web。</Description>
+    <Description>IIS 的终端窗口。默认直接管理本机 IIS；启用“服务端执行”后经 IisOps.Web 交给 IisOps.Service 执行。</Description>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>app.ico</ApplicationIcon>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
@@ -21,5 +21,4 @@
   <ItemGroup>
     <ProjectReference Include="..\IisOps.Infrastructure\IisOps.Infrastructure.csproj" />
     <ProjectReference Include="..\IisOps.Data\IisOps.Data.csproj" />
-  </ItemGroup>
-</Project>
+  </ItemGroup></Project>

@@ -6,6 +6,7 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Shell;
 using IisOps.Core;
+using IisOps.Desktop.Remote;
 
 namespace IisOps.Desktop;
 
@@ -17,21 +18,24 @@ public partial class MainWindow : Window
     private const double TabAddSize = 34;
     private const double TabMoreSize = 34;
 
-    private readonly Func<TerminalSession> _sessions;
-    private readonly ISiteOperations _sites;
+    private readonly Func<ClientSettings, TerminalEnvironment> _environments;
     private readonly FileLog _log;
     private readonly string _windowSizePath;
     private readonly List<TerminalTab> _tabs = [];
+    private ClientSettings _settings;
+    private TerminalEnvironment _environment;
+    private CancellationTokenSource? _check;
 
-    public MainWindow(Func<TerminalSession> sessions, ISiteOperations sites, FileLog log)
-        : this(sessions, sites, log, WindowSizeStore.DefaultPath)
+    public MainWindow(ClientSettings settings, Func<ClientSettings, TerminalEnvironment> environments, FileLog log)
+        : this(settings, environments, log, WindowSizeStore.DefaultPath)
     {
     }
 
-    public MainWindow(Func<TerminalSession> sessions, ISiteOperations sites, FileLog log, string windowSizePath)
+    public MainWindow(ClientSettings settings, Func<ClientSettings, TerminalEnvironment> environments, FileLog log, string windowSizePath)
     {
-        _sessions = sessions;
-        _sites = sites;
+        _settings = settings;
+        _environments = environments;
+        _environment = environments(settings);
         _log = log;
         _windowSizePath = windowSizePath;
         InitializeComponent();
@@ -40,9 +44,87 @@ public partial class MainWindow : Window
             UpdateChrome();
             Dispatcher.BeginInvoke(FocusActiveTerminal, System.Windows.Threading.DispatcherPriority.Input);
         };
+        Closed += (_, _) =>
+        {
+            _check?.Cancel();
+            _environment.Dispose();
+        };
         ApplySavedSize();
         UpdateChrome();
         AddTab();
+        ReportEnvironment();
+    }
+
+    private ISiteOperations Sites => _environment.Sites;
+
+    /// <summary>切换本机 / 服务端环境：关掉所有选项卡，按新环境重新开一个，相当于终端回到初始状态。</summary>
+    private void SwitchEnvironment(ClientSettings settings)
+    {
+        _check?.Cancel();
+        var previous = _environment;
+        _settings = settings;
+        _environment = _environments(settings);
+        foreach (var tab in _tabs.ToArray())
+        {
+            tab.View.CancelRun();
+            TabStrip.Children.Remove(tab.Header);
+            Pages.Children.Remove(tab.View);
+        }
+
+        _tabs.Clear();
+        previous.Dispose();
+        _log.Write("Information", "Terminal", settings.ServerMode ? $"切换到服务端执行 {settings.WebUrl}" : "切换到本机执行");
+        AddTab();
+        ReportEnvironment();
+    }
+
+    private async void ReportEnvironment()
+    {
+        if (!_environment.Remote)
+        {
+            return;
+        }
+
+        var view = _tabs.LastOrDefault()?.View;
+        view?.WriteLines([$"服务端执行：正在连接 {_settings.WebUrl} …"]);
+        _check = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var token = _check.Token;
+        var environment = _environment;
+        EnvironmentCheck check;
+        try
+        {
+            check = await environment.CheckAsync(token);
+        }
+        catch (OperationCanceledException)
+        {
+            if (!ReferenceEquals(environment, _environment))
+            {
+                return;
+            }
+
+            check = new EnvironmentCheck(false, ["服务端执行：连接超时。"]);
+        }
+
+        if (ReferenceEquals(environment, _environment) && view is not null && _tabs.Any(tab => tab.View == view))
+        {
+            view.WriteLines(check.Lines, check.Ok ? "Running" : "Error");
+        }
+    }
+
+    private void OpenSettings()
+    {
+        var window = new SettingsWindow(_settings, _environments) { Owner = this };
+        if (window.ShowDialog() != true)
+        {
+            return;
+        }
+
+        if (!window.Result.TrySave(AppPaths.SettingsFile))
+        {
+            MessageBox.Show(this, $"设置没有保存到 {AppPaths.SettingsFile}，这次切换只在本次运行有效。", "Settings", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+
+        SwitchEnvironment(window.Result);
     }
 
     public void ReportUiFault()
@@ -53,14 +135,14 @@ public partial class MainWindow : Window
 
     private void AddTab()
     {
-        var session = _sessions();
+        var session = _environment.Sessions();
         session.Confirm = message => Dispatcher.Invoke(() =>
             MessageBox.Show(this, message, "Deploy", MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes);
         var view = new TerminalView(session, _log);
         var tab = new TerminalTab(view);
-        view.DeployRequested = (site, kind) => OpenDeploy(site, kind, view);
+        view.DeployRequested = (site, target) => OpenDeploy(site, target, view);
         view.ExploreRequested = site => Explore(site, view);
-        tab.Title.Text = "IIS Prompt";
+        tab.Title.Text = _environment.Title;
         tab.Close.Click += (_, _) => CloseTab(tab);
         TabStrip.Children.Add(tab.Header);
         var add = TabStrip.Children.OfType<Button>().FirstOrDefault(button => button.Tag as string == "+");
@@ -132,9 +214,9 @@ public partial class MainWindow : Window
         Select(_tabs[Math.Clamp(index, 0, _tabs.Count - 1)]);
     }
 
-    private void OpenDeploy(string site, DeployKind kind, TerminalView view)
+    private void OpenDeploy(string site, string target, TerminalView view)
     {
-        var window = new DeployWindow(_sites, site, kind) { Owner = this };
+        var window = new DeployWindow(Sites, site, target, _environment.Remote) { Owner = this };
         if (window.ShowDialog() == true)
         {
             view.WriteLines(window.Lines);
@@ -144,7 +226,10 @@ public partial class MainWindow : Window
     private void OpenMoreMenu(Button owner)
     {
         var menu = new ContextMenu { Style = (Style)FindResource("SiteMenu"), PlacementTarget = owner, Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom };
-        var about = new MenuItem { Header = "关于", Style = (Style)FindResource("SiteMenuItem") };
+        var settings = new MenuItem { Header = "Settings", Style = (Style)FindResource("SiteMenuItem") };
+        settings.Click += (_, _) => OpenSettings();
+        menu.Items.Add(settings);
+        var about = new MenuItem { Header = "About", Style = (Style)FindResource("SiteMenuItem") };
         about.Click += (_, _) => new AboutWindow { Owner = this }.ShowDialog();
         menu.Items.Add(about);
         menu.IsOpen = true;
@@ -152,10 +237,16 @@ public partial class MainWindow : Window
 
     private void Explore(string site, TerminalView view)
     {
-        var path = _sites.RootPath(site);
+        var path = Sites.RootPath(site);
         if (string.IsNullOrWhiteSpace(path))
         {
             view.WriteLines(["找不到站点目录。"]);
+            return;
+        }
+
+        if (_environment.Remote)
+        {
+            view.WriteLines([$"服务端站点目录：{path}", "服务端执行模式下不能在本机资源管理器里打开服务器目录。"]);
             return;
         }
 

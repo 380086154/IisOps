@@ -2,7 +2,7 @@ using System.IO;
 using System.Reflection;
 using System.Windows;
 using IisOps.Core;
-using IisOps.Data;
+using IisOps.Desktop.Remote;
 using IisOps.Infrastructure;
 
 namespace IisOps.Desktop;
@@ -32,19 +32,10 @@ public partial class App : Application
             args.Handled = true;
         };
         StartupLog.Write(_log, ProductVersion());
-        var provider = new IisStatusProvider(_log);
         var history = new CommandHistory(CommandHistory.DefaultPath);
-        var database = OpsDatabase.Open();
-        var sites = new IisSiteOperations(_log, database, database);
-        Func<TerminalSession> sessions = () => new TerminalSession(
-            provider,
-            _log,
-            () => provider.Source,
-            new ShellDirectory(),
-            history,
-            sites,
-            MachineMemory.TotalPhysicalBytes);
-        var window = new MainWindow(sessions, sites, _log);
+        var log = _log;
+        var settings = ClientSettings.Load(AppPaths.SettingsFile);
+        var window = new MainWindow(settings, current => TerminalEnvironment.Create(current, log, history), log);
         MainWindow = window;
         window.Show();
         base.OnStartup(e);
