@@ -7,12 +7,14 @@ public static class IisErrorCodes
     public const int IisNotInstalled = 2;
     public const int AccessDenied = 3;
     public const int WasNotRunning = 4;
+    public const int ServiceUnavailable = 5;
 
     public static string Name(int code) => code switch
     {
         IisNotInstalled => nameof(IisNotInstalled),
         AccessDenied => nameof(AccessDenied),
         WasNotRunning => nameof(WasNotRunning),
+        ServiceUnavailable => nameof(ServiceUnavailable),
         Success => nameof(Success),
         _ => nameof(Unexpected),
     };
@@ -34,6 +36,10 @@ public readonly record struct IisFailure(int ExitCode, string Code, string Messa
             exitCode,
             IisErrorCodes.Name(exitCode),
             "Windows Process Activation Service 没有提供可读的 IIS 运行时状态。"),
+        IisErrorCodes.ServiceUnavailable => new(
+            exitCode,
+            IisErrorCodes.Name(exitCode),
+            "连接不到 IisOps.Service。请确认服务已启动，并检查服务地址和密钥。"),
         _ => new(
             IisErrorCodes.Unexpected,
             IisErrorCodes.Name(IisErrorCodes.Unexpected),

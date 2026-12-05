@@ -6,12 +6,18 @@ public static class AppPaths
 
     public static string DatabaseFile => Path.Combine(DataDirectory, "iisops.db");
 
+    public static string ServiceKeyFile => Path.Combine(DataDirectory, "service.key");
+
+    public static string DeployFilesDirectory => Path.Combine(DataDirectory, "deploy-files");
+
     public static string UserDirectory =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "IisOps");
 
     public static string HistoryFile => Path.Combine(UserDirectory, "history.json");
 
     public static string WindowFile => Path.Combine(UserDirectory, "window.json");
+
+    public static string SettingsFile => Path.Combine(UserDirectory, "settings.json");
 
     public static string DirectoryFor(string baseDirectory)
     {
