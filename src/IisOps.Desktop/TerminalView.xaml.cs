@@ -82,7 +82,7 @@ public partial class TerminalView : UserControl
         };
     }
 
-    public Action<string, DeployKind>? DeployRequested { get; set; }
+    public Action<string, string>? DeployRequested { get; set; }
 
     public Action<string>? ExploreRequested { get; set; }
 
@@ -106,11 +106,13 @@ public partial class TerminalView : UserControl
         }
     }
 
-    public void WriteLines(IReadOnlyList<string> lines)
+    public void WriteLines(IReadOnlyList<string> lines, string? status = null)
     {
-        AppendLines(lines.Select(line => new TerminalLine([new TextPiece(line, null)])));
+        AppendLines(lines.Select(line => new TerminalLine([new TextPiece(line, status)])));
         FocusInput();
     }
+
+    public void CancelRun() => _run?.Cancel();
 
     public void FocusInput()
     {
@@ -996,8 +998,12 @@ public partial class TerminalView : UserControl
                 HideSitePopup();
             }
         };
-        _siteMenu.Items.Add(Item("Deploy _Frontend", () => DeployRequested?.Invoke(site, DeployKind.Frontend)));
-        _siteMenu.Items.Add(Item("Deploy _Backend", () => DeployRequested?.Invoke(site, DeployKind.Backend)));
+        foreach (var target in _session.DeployTargets(site).OrderBy(item => item.Sort))
+        {
+            var name = target.Name;
+            _siteMenu.Items.Add(Item(name, () => DeployRequested?.Invoke(site, name)));
+        }
+
         _siteMenu.Items.Add(Item("_Explore", () => ExploreRequested?.Invoke(site)));
         _siteMenu.IsOpen = true;
     }

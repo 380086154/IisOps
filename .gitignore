@@ -6,6 +6,7 @@
 [Ll]ogs/
 [Tt]est[Rr]esults/
 [Cc]overage/
+[Pp]ublishProfiles/
 *.coverage
 *.coveragexml
 
