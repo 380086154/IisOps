@@ -54,5 +54,5 @@ public static class AppPaths
     }
 
     private static bool IsProductFolder(string name) =>
-        name.EqualsAnyIgnoreCase("IisOps.Desktop", "IisOps.Web", "IisOps.Probe");
+        name.EqualsAnyIgnoreCase("IisOps.Desktop", "IisOps.Web", "IisOps.Probe", "IisOps.Service");
 }

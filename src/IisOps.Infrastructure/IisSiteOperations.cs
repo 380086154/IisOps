@@ -166,7 +166,19 @@ public sealed class IisSiteOperations : ISiteOperations
         }
     }
 
-    public string? DeployPath(string siteName, bool frontend) => _paths.Get(siteName, RootPath(siteName), frontend);
+    public long SiteId(string siteName)
+    {
+        try
+        {
+            using var manager = new ServerManager();
+            return Find(manager, siteName)?.Id ?? 0;
+        }
+        catch (Exception ex)
+        {
+            _log.Write("Error", "Site", FailureClassification.Classify(ex).Code);
+            return 0;
+        }
+    }
 
     public void SetDeployPath(string siteName, bool frontend, string path) => _paths.Set(siteName, RootPath(siteName), frontend, path);
 
@@ -528,6 +540,281 @@ public sealed class IisSiteOperations : ISiteOperations
             _log.WriteException(ex);
             lines.Add(FailureClassification.Classify(ex).Message);
             return new SiteChange(false, lines);
+        }
+    }
+
+    private async Task<(bool Ok, int Count)> CopyFilesAsync(
+        DeployCall call,
+        Action<string, bool> emit,
+        CancellationToken cancellationToken)
+    {
+        var files = call.Files ?? [];
+        if (files.Any(file => DeployFiles.IsArchive(file.RelativePath)))
+        {
+            emit("这些文件按原样覆盖，不会解压其中的压缩包。", false);
+        }
+
+        if (call.WarnDll
+            && files.Any(file => file.RelativePath.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
+            && call.ConfirmDll?.Invoke() != true)
+        {
+            emit("已取消。包含 dll，这个部署项不重启站点。", false);
+            return (false, 0);
+        }
+
+        var relative = new List<string>();
+        var skipped = 0;
+        foreach (var file in files)
+        {
+            if (DeployFiles.IsPreservedConfig(file.RelativePath))
+            {
+                emit($"已跳过配置文件：{file.RelativePath}", false);
+                skipped++;
+                continue;
+            }
+
+            var safe = DeployFiles.SafeRelative(file.RelativePath);
+            if (safe is null || string.IsNullOrWhiteSpace(file.SourcePath) || !File.Exists(file.SourcePath))
+            {
+                emit($"找不到文件：{file.RelativePath}", false);
+                return (false, 0);
+            }
+
+            relative.Add(safe);
+        }
+
+        if (relative.Count == 0)
+        {
+            emit(skipped > 0 ? "没有需要覆盖的文件，配置文件已保留。" : "没有可覆盖的文件。", false);
+            return (skipped > 0, 0);
+        }
+
+        var restart = false;
+        if (call.StopSite)
+        {
+            var stopped = Stop(call.SiteName);
+            foreach (var line in stopped.Lines)
+            {
+                emit(line, false);
+            }
+
+            if (!stopped.Ok)
+            {
+                return (false, 0);
+            }
+
+            if (!WaitUntilStopped(call.SiteName, ShutdownLimit(call.SiteName)))
+            {
+                emit("等待停止超时，仍会尝试覆盖并启动。", false);
+            }
+
+            restart = true;
+        }
+
+        var unlocked = await WaitUntilUnlocked(
+            call.Destination,
+            relative,
+            ShutdownLimit(call.SiteName),
+            emit,
+            cancellationToken).ConfigureAwait(false);
+        if (!unlocked)
+        {
+            emit("文件仍被锁定，已超过 Shutdown Time Limit。", false);
+            if (restart)
+            {
+                foreach (var line in StartSite(call.SiteName).Lines)
+                {
+                    emit(line, false);
+                }
+            }
+
+            return (false, 0);
+        }
+
+        var written = 0;
+        try
+        {
+            foreach (var file in files)
+            {
+                if (DeployFiles.IsPreservedConfig(file.RelativePath))
+                {
+                    continue;
+                }
+
+                var safe = DeployFiles.SafeRelative(file.RelativePath)!;
+                var destinationFile = Path.Combine(call.Destination, safe.Replace('/', Path.DirectorySeparatorChar));
+                var folder = Path.GetDirectoryName(destinationFile);
+                if (!string.IsNullOrEmpty(folder))
+                {
+                    Directory.CreateDirectory(folder);
+                }
+
+                cancellationToken.ThrowIfCancellationRequested();
+                File.Copy(file.SourcePath, destinationFile, overwrite: true);
+                emit($"覆盖文件：{safe}", false);
+                written++;
+            }
+
+            emit($"部署完成，共覆盖 {written.ToString(CultureInfo.InvariantCulture)} 个文件。", false);
+            _log.Write("Information", "Deploy", $"完成 文件数={written.ToString(CultureInfo.InvariantCulture)}");
+        }
+        catch (OperationCanceledException)
+        {
+            if (restart)
+            {
+                foreach (var line in StartSite(call.SiteName).Lines)
+                {
+                    emit(line, false);
+                }
+            }
+
+            throw;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _log.WriteException(ex);
+            emit("覆盖没有完成。", false);
+            if (restart)
+            {
+                foreach (var line in StartSite(call.SiteName).Lines)
+                {
+                    emit(line, false);
+                }
+            }
+
+            return (false, written);
+        }
+
+        if (restart)
+        {
+            var started = StartSite(call.SiteName);
+            foreach (var line in started.Lines)
+            {
+                emit(line, false);
+            }
+
+            if (!started.Ok)
+            {
+                return (false, written);
+            }
+        }
+
+        return (true, written);
+    }
+
+    private bool WaitUntilStopped(string siteName, TimeSpan limit)
+    {
+        var deadline = DateTime.UtcNow + limit;
+        while (true)
+        {
+            if (IsFullyStopped(siteName))
+            {
+                return true;
+            }
+
+            if (DateTime.UtcNow >= deadline)
+            {
+                return false;
+            }
+
+            Thread.Sleep(300);
+        }
+    }
+
+    private bool IsFullyStopped(string siteName)
+    {
+        try
+        {
+            using var manager = new ServerManager();
+            var site = Find(manager, siteName);
+            if (site is null || ReadState(() => site.State) != ObjectState.Stopped)
+            {
+                return false;
+            }
+
+            var applications = AllApplications(manager).ToArray();
+            foreach (var poolName in PoolNames(site))
+            {
+                if (!PoolOwnership.IsExclusive(site.Name, poolName, applications))
+                {
+                    continue;
+                }
+
+                var pool = manager.ApplicationPools[poolName];
+                if (pool is null)
+                {
+                    continue;
+                }
+
+                if (ReadState(() => pool.State) != ObjectState.Stopped)
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+        catch (Exception ex)
+        {
+            _log.WriteException(ex);
+            return false;
+        }
+    }
+
+    private static bool BecomeStarted(Func<ObjectState> read, Action start)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(20);
+        Exception? last = null;
+        while (true)
+        {
+            ObjectState? state = null;
+            var readable = false;
+            try
+            {
+                state = read();
+                readable = true;
+            }
+            catch (Exception ex) when (ex is COMException or InvalidOperationException or TimeoutException)
+            {
+                last = ex;
+            }
+
+            if (readable && state == ObjectState.Started)
+            {
+                return false;
+            }
+
+            if (!readable || state is ObjectState.Stopped or ObjectState.Unknown)
+            {
+                try
+                {
+                    start();
+                    return true;
+                }
+                catch (Exception ex) when (ex is COMException or InvalidOperationException or TimeoutException)
+                {
+                    last = ex;
+                }
+            }
+
+            if (DateTime.UtcNow >= deadline)
+            {
+                throw last ?? new InvalidOperationException("启动没有在限定时间内完成。");
+            }
+
+            Thread.Sleep(250);
+        }
+    }
+
+    private static ObjectState? ReadState(Func<ObjectState> read)
+    {
+        try
+        {
+            return read();
+        }
+        catch (Exception ex) when (ex is COMException or InvalidOperationException or TimeoutException)
+        {
+            return null;
         }
     }
 

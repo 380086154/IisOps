@@ -1,3 +1,4 @@
+using System.Data;
 using IisOps.Core;
 using Microsoft.EntityFrameworkCore;
 
@@ -29,66 +30,173 @@ public sealed class OpsDatabase : IDeployPathStore, IDeploymentStore
         var store = new OpsDatabase(path, Path.Combine(directory ?? Path.GetTempPath(), "deploy-logs"));
         Directory.CreateDirectory(store._logRoot);
         store.Use(db => db.Database.EnsureCreated());
+        store.Migrate();
         store.EnsureAdmin();
         return store;
     }
 
     public string? InitialAdminFile { get; private set; }
 
-    public string? Get(string siteName, string? sitePath, bool frontend)
+    public IReadOnlyList<DeployItem> All()
+    {
+        lock (_gate)
+        {
+            return QuerySiteDeployPath(query => query
+                .OrderBy(item => item.SiteName)
+                .OrderBy(item => item.Sort)
+                .ThenBy(item => item.Id));
+        }
+    }
+
+    private IReadOnlyList<DeployItem> QuerySiteDeployPath(Func<IQueryable<SiteDeployPath>, IOrderedQueryable<SiteDeployPath>> query)
+    {
+        return Use(db => query(db.DeployPaths.AsNoTracking())
+            .Select(item => new DeployItem(
+                item.Id,
+                item.SiteId,
+                item.SiteName,
+                item.Name,
+                item.Path,
+                item.Restart,
+                item.Sort))
+            .ToArray());
+    }
+
+    public IReadOnlyList<DeployItem> ForSite(long siteId)
+    {
+        lock (_gate)
+        {
+            return QuerySiteDeployPath(query => query
+                .Where(item => item.SiteId == siteId)
+                .OrderBy(item => item.Sort)
+                .ThenBy(item => item.Id));
+        }
+    }
+
+    public DeployItem? FindItem(long id)
+    {
+        lock (_gate)
+        {
+            return Use(db => db.DeployPaths.AsNoTracking()
+                .Where(item => item.Id == id)
+                .Select(item => new DeployItem(item.Id, item.SiteId, item.SiteName, item.Name, item.Path, item.Restart, item.Sort))
+                .FirstOrDefault());
+        }
+    }
+
+    public TargetSave Save(long id, long siteId, string siteName, DeployTarget target)
+    {
+        if (!DeployTargetRules.TryOne(target, out var cleaned, out var error))
+        {
+            return new TargetSave(0, error);
+        }
+
+        if (id == 0 && siteId == 0)
+        {
+            return new TargetSave(0, "找不到这个站点。");
+        }
+
+        lock (_gate)
+        {
+            return Use(db =>
+            {
+                var row = id > 0 ? db.DeployPaths.FirstOrDefault(item => item.Id == id) : null;
+                if (id > 0 && row is null)
+                {
+                    return new TargetSave(0, "没有这条部署项。");
+                }
+
+                if (row is not null)
+                {
+                    if (siteId != 0 && row.SiteId != siteId)
+                    {
+                        return new TargetSave(0, "没有这条部署项。");
+                    }
+
+                    siteId = row.SiteId;
+                }
+
+                var taken = db.DeployPaths.Where(item => item.SiteId == siteId).AsEnumerable()
+                    .Any(item => item.Id != (row?.Id ?? 0) && DeployTargetRules.Same(item.Name, cleaned.Name));
+                if (taken)
+                {
+                    return new TargetSave(0, "部署项名称不能重复。");
+                }
+
+                if (row is null)
+                {
+                    row = new SiteDeployPath { CreatedAt = DateTimeOffset.Now };
+                    db.DeployPaths.Add(row);
+                }
+
+                row.SiteId = siteId;
+                row.SiteName = siteName;
+                row.Name = cleaned.Name;
+                row.Path = cleaned.Path;
+                row.Restart = cleaned.Restart;
+                row.Sort = cleaned.Sort;
+                db.SaveChanges();
+                return new TargetSave(row.Id, null);
+            });
+        }
+    }
+
+    public string? Reorder(IReadOnlyList<TargetOrder> items)
+    {
+        if (items is null || items.Count == 0)
+        {
+            return null;
+        }
+
+        if (items.Any(item => item.Id <= 0) || items.Select(item => item.Id).Distinct().Count() != items.Count)
+        {
+            return "没有这条部署项。";
+        }
+
+        lock (_gate)
+        {
+            return Use(db =>
+            {
+                var ids = items.Select(item => item.Id).ToArray();
+                var rows = db.DeployPaths.Where(item => ids.Contains(item.Id)).ToList();
+                if (rows.Count != items.Count)
+                {
+                    return "没有这条部署项。";
+                }
+
+                var siteId = rows[0].SiteId;
+                if (rows.Any(item => item.SiteId != siteId))
+                {
+                    return "这些部署项不属于同一个站点。";
+                }
+
+                foreach (var order in items)
+                {
+                    rows.First(item => item.Id == order.Id).Sort = order.Sort;
+                }
+
+                db.SaveChanges();
+                return null;
+            });
+        }
+    }
+
+    public bool Delete(long id)
     {
         lock (_gate)
         {
             return Use(db =>
             {
-                var key = DeployPathKey.Create(siteName, sitePath);
-                var row = db.DeployPaths.FirstOrDefault(item => item.PathKey == key)
-                    ?? db.DeployPaths.ToList().FirstOrDefault(item => item.SitePath.Length == 0 && item.SiteName.EqualsIgnoreCase(siteName));
-                var path = row is null ? null : frontend ? row.Frontend : row.Backend;
-                return string.IsNullOrWhiteSpace(path) ? null : path;
-            });
-        }
-    }
-
-    public void Set(string siteName, string? sitePath, bool frontend, string path)
-    {
-        lock (_gate)
-        {
-            Use(db =>
-            {
-                var key = DeployPathKey.Create(siteName, sitePath);
-                var row = db.DeployPaths.FirstOrDefault(item => item.PathKey == key);
+                var row = db.DeployPaths.FirstOrDefault(item => item.Id == id);
                 if (row is null)
                 {
-                    row = new SiteDeployPath { PathKey = key };
-                    db.DeployPaths.Add(row);
+                    return false;
                 }
 
-                row.SiteName = siteName;
-                row.SitePath = DeployPathKey.Normalize(sitePath);
-                if (frontend)
-                {
-                    row.Frontend = path;
-                }
-                else
-                {
-                    row.Backend = path;
-                }
-
+                db.DeployPaths.Remove(row);
                 db.SaveChanges();
-                return 0;
+                return true;
             });
-        }
-    }
-
-    public IReadOnlyList<DeployPathEntry> All()
-    {
-        lock (_gate)
-        {
-            return Use(db => db.DeployPaths
-                .OrderBy(item => item.SiteName)
-                .Select(item => new DeployPathEntry(item.SiteName, item.SitePath, item.PathKey, item.Frontend, item.Backend))
-                .ToArray());
         }
     }
 
@@ -96,11 +204,7 @@ public sealed class OpsDatabase : IDeployPathStore, IDeploymentStore
     {
         lock (_gate)
         {
-            var name = $"{DateTime.Now:yyyyMMddHHmmss}-{note.IdSafe()}-{Guid.NewGuid().ToString("N")[..8]}.log";
-            var relative = Path.Combine(DateTime.Now.ToString("yyyyMM"), name);
-            var full = Path.Combine(_logRoot, relative);
-            var folder = Path.GetDirectoryName(full);
-            if (!string.IsNullOrEmpty(folder))
+            Use(db =>
             {
                 var existing = note.Append && note.Id > 0
                     ? db.Deployments.FirstOrDefault(item => item.Id == note.Id)
@@ -109,37 +213,80 @@ public sealed class OpsDatabase : IDeployPathStore, IDeploymentStore
                 var id = existing?.Id ?? (note.Id > 0 ? note.Id : Snowflake.Next());
                 var now = DateTimeOffset.Now;
 
-            File.WriteAllLines(full, note.Lines);
-            Use(db =>
-            {
-                db.Deployments.Add(new DeploymentRecord
+                var record = existing ?? new DeploymentRecord
                 {
-                    Actor = note.Actor,
-                    SiteName = note.SiteName,
+                    Id = id,
                     Target = note.Target,
                     Destination = note.Destination,
                     Archive = note.Archive,
-                    Succeeded = note.Succeeded,
-                    FileCount = note.FileCount,
-                    Seconds = note.Seconds,
-                    LogFile = relative,
-                    CreatedAt = DateTimeOffset.Now,
-                });
+                };
+
+                if (existing is not null && !string.IsNullOrWhiteSpace(existing.LogFile))
+                {
+                    AppendLog(existing.LogFile, note.Lines);
+                }
+                else
+                {
+                    var relative = Path.Combine(now.ToString("yyyyMM"), $"{id}-{note.IdSafe()}.log");
+                    WriteLog(relative, note.Lines);
+                    record.LogFile = relative;
+                }
+
+                record.Actor = note.Actor;
+                record.Terminal = note.Terminal;
+                record.SiteId = note.SiteId;
+                record.SiteName = note.SiteName;
+                record.Succeeded = note.Succeeded;
+                record.FileCount = note.FileCount;
+                record.Seconds = note.Seconds;
+                record.CreatedAt = now;
+
+                if (existing is null)
+                    db.Deployments.Add(record);
+
                 db.SaveChanges();
                 return 0;
             });
         }
     }
 
-    public IReadOnlyList<DeploymentRow> Recent(int take)
+    public (DeploymentRow Row, string LogFile)? Find(long id)
     {
         lock (_gate)
         {
-            return Use(db => db.Deployments
-                .OrderByDescending(item => item.Id)
-                .Take(Math.Clamp(take, 1, 500))
-                .Select(item => new DeploymentRow(item.Id, item.Actor, item.SiteName, item.Target, item.Destination, item.Archive, item.Succeeded, item.FileCount, item.Seconds, item.CreatedAt))
-                .ToArray());
+            return Use(db =>
+            {
+                var item = db.Deployments.FirstOrDefault(row => row.Id == id);
+                if (item is null)
+                {
+                    return ((DeploymentRow Row, string LogFile)?)null;
+                }
+
+                return (new DeploymentRow(item.Id, item.Actor, item.SiteName, item.Target, item.Destination, item.Archive, item.Succeeded, item.FileCount, item.Seconds, item.CreatedAt, item.Terminal, item.SiteId), item.LogFile);
+            });
+        }
+    }
+
+    public IReadOnlyList<DeploymentRow> Recent(int take) => Page(0, take).Items;
+
+    public DeploymentPage Page(int skip, int take)
+    {
+        lock (_gate)
+        {
+            var limit = Math.Clamp(take, 1, 500);
+            var start = Math.Max(skip, 0);
+            return Use(db =>
+            {
+                var total = db.Deployments.Count();
+                var max = db.Deployments.Max(item => (long?)item.Id) ?? 0;
+                var items = db.Deployments.AsNoTracking()
+                    .OrderByDescending(item => item.Id)
+                    .Skip(start)
+                    .Take(limit)
+                    .Select(item => new DeploymentRow(item.Id, item.Actor, item.SiteName, item.Target, item.Destination, item.Archive, item.Succeeded, item.FileCount, item.Seconds, item.CreatedAt, item.Terminal, item.SiteId))
+                    .ToArray();
+                return new DeploymentPage(items, total, max);
+            });
         }
     }
 
@@ -162,6 +309,40 @@ public sealed class OpsDatabase : IDeployPathStore, IDeploymentStore
 
             return File.ReadAllText(full);
         }
+    }
+
+    private void WriteLog(string relative, IReadOnlyList<string> lines)
+    {
+        var full = Path.Combine(_logRoot, relative);
+        var folder = Path.GetDirectoryName(full);
+        if (!string.IsNullOrEmpty(folder))
+        {
+            Directory.CreateDirectory(folder);
+        }
+
+        File.WriteAllLines(full, lines);
+    }
+
+    private void AppendLog(string relative, IReadOnlyList<string> lines)
+    {
+        var full = Path.GetFullPath(Path.Combine(_logRoot, relative));
+        var root = Path.GetFullPath(_logRoot) + Path.DirectorySeparatorChar;
+        if (!full.StartsWith(root, StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        var folder = Path.GetDirectoryName(full);
+        if (!string.IsNullOrEmpty(folder))
+        {
+            Directory.CreateDirectory(folder);
+        }
+
+        var body = string.Join(Environment.NewLine, lines);
+        var separator = File.Exists(full) && new FileInfo(full).Length > 0
+            ? Environment.NewLine + new string('-', 40) + Environment.NewLine + Environment.NewLine
+            : "";
+        File.AppendAllText(full, separator + body + Environment.NewLine);
     }
 
     public bool TryLogin(string email, string password, out bool admin)
@@ -226,6 +407,54 @@ public sealed class OpsDatabase : IDeployPathStore, IDeploymentStore
         {
             return Use(db => db.Users.Any(user => user.Email == email && user.IsAdmin));
         }
+    }
+
+    private void Migrate()
+    {
+        lock (_gate)
+        {
+            Use(db =>
+            {
+                var connection = db.Database.GetDbConnection();
+                var openedHere = connection.State != ConnectionState.Open;
+                if (openedHere)
+                {
+                    connection.Open();
+                }
+
+                try
+                {
+                    EnsureColumn(connection, db, typeof(DeploymentRecord), "Terminal", "TEXT");
+                }
+                finally
+                {
+                    if (openedHere)
+                    {
+                        connection.Close();
+                    }
+                }
+
+                return 0;
+            });
+        }
+    }
+
+    private static void EnsureColumn(System.Data.Common.DbConnection connection, OpsDb db, Type entity, string column, string type)
+    {
+        var table = db.Model.FindEntityType(entity)?.GetTableName();
+        if (string.IsNullOrEmpty(table) || table.Any(ch => !char.IsAsciiLetterOrDigit(ch) && ch != '_'))
+        {
+            return;
+        }
+
+        using var check = connection.CreateCommand();
+        check.CommandText = $"SELECT COUNT(*) FROM pragma_table_info('{table}') WHERE name = '{column}'";
+        var exists = Convert.ToInt32(check.ExecuteScalar(), System.Globalization.CultureInfo.InvariantCulture) > 0;
+        if (exists) return;
+
+        using var alter = connection.CreateCommand();
+        alter.CommandText = $"ALTER TABLE \"{table}\" ADD COLUMN \"{column}\" {type}";
+        alter.ExecuteNonQuery();
     }
 
     private void EnsureAdmin()

@@ -16,5 +16,6 @@
 
   <ItemGroup>
     <ProjectReference Include="..\IisOps.Core\IisOps.Core.csproj" />
+    <ProjectReference Include="..\IisOps.Data\IisOps.Data.csproj" />
   </ItemGroup>
 </Project>

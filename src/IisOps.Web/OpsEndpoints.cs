@@ -74,7 +74,47 @@ public static class OpsEndpoints
                 return Results.StatusCode(StatusCodes.Status403Forbidden);
             }
 
-            return database.TryCreateUser(body.Email ?? "", body.Password ?? "", body.Admin, out var error)
+            var result = await service.CreateUserAsync(body.Email ?? "", body.Password ?? "", body.Admin, ct);
+            return result.Ok
+                ? Results.Ok()
+                : Results.Json(new { message = result.Error }, statusCode: StatusCodes.Status400BadRequest);
+        });
+
+        foreach (var action in new[] { "start", "stop", "restart" })
+        {
+            app.MapPost($"/api/sites/{{name}}/{action}", async (string name, HttpContext http) =>
+            {
+                var change = await service.ChangeAsync(action, name, Actor(http), TerminalOf(http), CancellationToken.None);
+                return Results.Json(new { ok = change.Ok, lines = change.Lines });
+            });
+        }
+
+        app.MapGet("/api/sites/{name}/resolve", async (string name, CancellationToken ct) =>
+            Results.Json(new { site = await service.ResolveSiteAsync(name, ct) }));
+        app.MapGet("/api/sites/{name}/inspect", async (string name, CancellationToken ct) =>
+            Results.Json(new { lines = await service.InspectAsync(name, ct) }));
+        app.MapGet("/api/sites/{name}/root", async (string name, CancellationToken ct) =>
+            Results.Json(new { path = await service.RootPathAsync(name, ct) }));
+        app.MapGet("/api/site-names", async (CancellationToken ct) => Results.Json(await service.SiteNamesAsync(ct)));
+        app.MapGet("/api/sites/{name}/deploy-path", async (string name, bool? frontend, CancellationToken ct) =>
+            Results.Json(new { path = await service.DeployPathAsync(name, frontend == true, ct) }));
+        app.MapGet("/api/sites/{name}/id", async (string name, CancellationToken ct) =>
+            Results.Json(new { id = await service.SiteIdAsync(name, ct) }));
+        app.MapGet("/api/sites/{siteId:long}/targets", async (long siteId, CancellationToken ct) =>
+            Results.Json((await service.TargetsAsync(siteId, ct)).Select(target => new { id = target.Id, name = target.Name, path = target.Path, restart = target.Restart, sort = target.Sort })));
+        app.MapPost("/api/sites/{siteId:long}/targets", async (long siteId, TargetBody body, HttpContext http, CancellationToken ct) =>
+            TargetResult(await service.SaveTargetAsync(siteId, new DeployTarget(body.Name ?? "", body.Path, body.Restart, body.Sort), Actor(http), ct)));
+        app.MapPut("/api/targets/sort", async (TargetOrder[] body, HttpContext http, CancellationToken ct) =>
+        {
+            var error = await service.ReorderTargetsAsync(body, Actor(http), ct);
+            return error is null
+                ? Results.Ok()
+                : Results.Json(new { message = error }, statusCode: StatusCodes.Status400BadRequest);
+        });
+        app.MapPut("/api/targets/{id:long}", async (long id, TargetBody body, HttpContext http, CancellationToken ct) =>
+            TargetResult(await service.SaveTargetAsync(0, new DeployTarget(body.Name ?? "", body.Path, body.Restart, body.Sort, id), Actor(http), ct)));
+        app.MapDelete("/api/targets/{id:long}", async (long id, HttpContext http, CancellationToken ct) =>
+            await service.DeleteTargetAsync(id, Actor(http), ct)
                 ? Results.Ok()
                 : Results.Json(new { message = error }, statusCode: StatusCodes.Status400BadRequest);
         });
@@ -124,10 +164,9 @@ public static class OpsEndpoints
                 sites = read.Snapshot.Sites.Select(StatusMapper.One).ToArray(),
             }, StatusMapper.Json);
         });
-        app.MapGet("/api/sites/{id:long}", async (long id, CancellationToken cancellationToken) =>
+        app.MapGet("/api/sites/{id:long}", async (long id, CancellationToken ct) =>
         {
-            var read = await cache.ReadAsync(false, cancellationToken);
-            LogRead(log, read);
+            var read = await service.SnapshotAsync(false, null, ct);
             if (read.Snapshot is null)
             {
                 return Problem(read.Error);

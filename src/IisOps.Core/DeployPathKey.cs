@@ -1,39 +1,39 @@
-using System.Security.Cryptography;
-using System.Text;
-
 namespace IisOps.Core;
 
-public static class DeployPathKey
+/// <summary>数据库里的一条部署项。一个站点可以有多条，按 SiteId 归组。</summary>
+public sealed record DeployItem(
+    long Id,
+    long SiteId,
+    string SiteName,
+    string Name,
+    string? Path,
+    bool Restart,
+    int Sort)
 {
-    public static string Create(string siteName, string? sitePath)
-    {
-        var site = siteName.Trim().ToUpperInvariant();
-        var path = Normalize(sitePath);
-        var bytes = SHA256.HashData(Encoding.UTF8.GetBytes(site + "\n" + path));
-        return Convert.ToHexString(bytes);
-    }
-
-    public static string Normalize(string? sitePath)
-    {
-        if (string.IsNullOrWhiteSpace(sitePath))
-        {
-            return "";
-        }
-
-        var full = Path.GetFullPath(sitePath.Trim());
-        return full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar).ToUpperInvariant();
-    }
+    public DeployTarget Target => new(Name, string.IsNullOrWhiteSpace(Path) ? null : Path, Restart, Sort, Id);
 }
 
-public sealed record DeployPathEntry(string SiteName, string SitePath, string PathKey, string? Frontend, string? Backend);
+/// <summary>保存一条部署项的结果。Id 为 0 且 Error 有值时表示没有写入。</summary>
+public sealed record TargetSave(long Id, string? Error);
+
+/// <summary>只调整一条部署项的顺序，不改名称和目录。</summary>
+public sealed record TargetOrder(long Id, int Sort);
 
 public interface IDeployPathStore
 {
-    string? Get(string siteName, string? sitePath, bool frontend);
+    IReadOnlyList<DeployItem> All();
 
-    void Set(string siteName, string? sitePath, bool frontend, string path);
+    IReadOnlyList<DeployItem> ForSite(long siteId);
 
-    IReadOnlyList<DeployPathEntry> All();
+    DeployItem? FindItem(long id);
+
+    /// <summary>id 为 0 时新增，否则按主键更新这一行。</summary>
+    TargetSave Save(long id, long siteId, string siteName, DeployTarget target);
+
+    /// <summary>一次改多条的顺序。成功时返回 null。</summary>
+    string? Reorder(IReadOnlyList<TargetOrder> items);
+
+    bool Delete(long id);
 }
 
 public sealed record DeploymentNote(
@@ -45,7 +45,11 @@ public sealed record DeploymentNote(
     int FileCount,
     double Seconds,
     string? Actor,
-    IReadOnlyList<string> Lines);
+    IReadOnlyList<string> Lines,
+    string? Terminal = null,
+    long Id = 0,
+    bool Append = false,
+    long SiteId = 0);
 
 public sealed record DeploymentRow(
     long Id,
@@ -57,13 +61,19 @@ public sealed record DeploymentRow(
     bool Succeeded,
     int FileCount,
     double Seconds,
-    DateTimeOffset CreatedAt);
+    DateTimeOffset CreatedAt,
+    string? Terminal = null,
+    long SiteId = 0);
+
+public sealed record DeploymentPage(IReadOnlyList<DeploymentRow> Items, int Total, long MaxId);
 
 public interface IDeploymentStore
 {
     void Save(DeploymentNote note);
 
     IReadOnlyList<DeploymentRow> Recent(int take);
+
+    DeploymentPage Page(int skip, int take);
 
     string? ReadTranscript(long id);
 }

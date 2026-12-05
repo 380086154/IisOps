@@ -33,6 +33,7 @@ public static class SnapshotLog
                 "Information",
                 "Pool",
                 $"名称={LogText.Flat(pool.Name)} 原始状态={pool.RawState ?? "未读"} 工作进程数={workerCount}");
+
             foreach (var worker in pool.Workers)
             {
                 log.Write(

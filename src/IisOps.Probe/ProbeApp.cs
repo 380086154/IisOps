@@ -17,7 +17,7 @@ internal static class ProbeApp
         {
             var snapshot = provider.GetSnapshotAsync().GetAwaiter().GetResult();
             watch.Stop();
-            SnapshotLog.Write(log, snapshot);
+            //SnapshotLog.Write(log, snapshot);
             log.Write("Information", "Collection", End(watch, provider.Source));
             WriteSummary(output, snapshot, null, log.CurrentPath);
             return IisErrorCodes.Success;
@@ -27,7 +27,7 @@ internal static class ProbeApp
             watch.Stop();
             if (ex.Partial is not null)
             {
-                SnapshotLog.Write(log, ex.Partial);
+                //SnapshotLog.Write(log, ex.Partial);
             }
 
             log.Write("Error", "Collection", $"硬性失败 {ex.Failure.Code}");

@@ -47,6 +47,29 @@ public sealed class TerminalSession
 
     public int ViewWidth { get; set; } = 120;
 
+    /// <summary>写入部署记录的终端。桌面端设为 Desktop。</summary>
+    public string? OperationTerminal { get; set; }
+
+    public IReadOnlyList<DeployTarget> DeployTargets(string site)
+    {
+        if (_sites is null)
+        {
+            return DeployTargetRules.Defaults(null, null);
+        }
+
+        try
+        {
+            var siteId = _sites.SiteId(site);
+            var saved = siteId == 0 ? [] : _sites.Targets(siteId);
+            return saved.Count == 0 ? DeployTargetRules.Defaults(null, null) : saved;
+        }
+        catch (Exception ex)
+        {
+            _log.WriteException(ex);
+            return DeployTargetRules.Defaults(null, null);
+        }
+    }
+
     public Func<string, bool>? Confirm { get; set; }
 
     public string? PendingStatsFilter { get; private set; }
@@ -97,15 +120,15 @@ public sealed class TerminalSession
             case CommandRequest.Ls ls:
                 return List(ls);
             case CommandRequest.Inspect inspect:
-                return Inspect(inspect);
+                return await Task.Run(() => Inspect(inspect), cancellationToken).ConfigureAwait(false);
             case CommandRequest.Empty:
                 return new TerminalResponse(TerminalAction.Continue, []);
             case CommandRequest.Start start:
-                return SiteLines(_sites?.Start(_sites.ResolveSite(start.Site)));
+                return SiteLines(await Change(sites => sites.Start(sites.ResolveSite(start.Site)), cancellationToken).ConfigureAwait(false));
             case CommandRequest.Stop stop:
-                return SiteLines(_sites?.Stop(_sites.ResolveSite(stop.Site)));
+                return SiteLines(await Change(sites => sites.Stop(sites.ResolveSite(stop.Site)), cancellationToken).ConfigureAwait(false));
             case CommandRequest.Restart restart:
-                return SiteLines(_sites?.Restart(_sites.ResolveSite(restart.Site)));
+                return SiteLines(await Change(sites => sites.Restart(sites.ResolveSite(restart.Site)), cancellationToken).ConfigureAwait(false));
             case CommandRequest.Stats stats:
                 PendingStatsFilter = stats.Filter;
                 _statsWidths = null;
@@ -180,6 +203,18 @@ public sealed class TerminalSession
             lines.Select(line => new TerminalLine([new TextPiece(line, error ? "Error" : null)])).ToArray());
     }
 
+    // 站点操作可能是同步的 IIS 调用，也可能是到服务端的网络调用，都放到线程池上，界面不跟着卡住。
+    private async Task<SiteChange?> Change(Func<ISiteOperations, SiteChange> change, CancellationToken cancellationToken)
+    {
+        if (_sites is null)
+        {
+            return null;
+        }
+
+        var sites = _sites;
+        return await Task.Run(() => change(sites), cancellationToken).ConfigureAwait(false);
+    }
+
     private TerminalResponse SiteLines(SiteChange? change)
     {
         if (change is null)
@@ -197,38 +232,65 @@ public sealed class TerminalSession
             return Text("当前没有站点控制。");
         }
 
-        var site = _sites.ResolveSite(deploy.Site);
-        var frontendPath = _sites.DeployPath(site, true);
-        var backendPath = _sites.DeployPath(site, false);
-        var destination = deploy.Kind switch
+        var sites = _sites;
+        var (site, targets) = await Task.Run(
+            () =>
+            {
+                var resolved = sites.ResolveSite(deploy.Site);
+                var siteId = sites.SiteId(resolved);
+                return (resolved, siteId == 0 ? [] : sites.Targets(siteId));
+            },
+            cancellationToken).ConfigureAwait(false);
+        DeployTarget? selected = deploy.Kind switch
         {
-            DeployKind.Frontend => frontendPath,
-            DeployKind.Backend => backendPath,
-            _ => deploy.Destination,
+            DeployKind.Frontend => DeployTargetRules.Find(targets, DeployTargetRules.FrontendName) ?? targets.FirstOrDefault(item => !item.Restart),
+            DeployKind.Backend => DeployTargetRules.Find(targets, DeployTargetRules.BackendName) ?? targets.FirstOrDefault(item => item.Restart),
+            _ => null,
         };
-        if (string.IsNullOrWhiteSpace(destination))
+        string destination;
+        bool restart;
+        string targetName;
+        bool warnDll;
+        if (deploy.Kind == DeployKind.Path)
         {
-            return Text(deploy.Kind == DeployKind.Frontend ? "还没有设置 Frontend 目录。" : "还没有设置 Backend 目录。");
+            if (string.IsNullOrWhiteSpace(deploy.Destination))
+            {
+                return Text("需要部署目录。");
+            }
+
+            destination = deploy.Destination;
+            restart = true;
+            targetName = "path";
+            warnDll = false;
+        }
+        else if (selected is null || string.IsNullOrWhiteSpace(selected.Path))
+        {
+            var label = DeployTargetRules.Display(selected?.Name ?? (deploy.Kind == DeployKind.Frontend ? DeployTargetRules.FrontendName : DeployTargetRules.BackendName));
+            return Text($"还没有设置 {label} 目录。");
+        }
+        else
+        {
+            destination = selected.Path;
+            restart = selected.Restart;
+            targetName = DeployTargetRules.Display(selected.Name);
+            var other = targets.FirstOrDefault(item => item.Restart && !DeployTargetRules.Same(item.Name, selected.Name));
+            var samePath = other is not null && string.Equals(other.Path, selected.Path, StringComparison.OrdinalIgnoreCase);
+            warnDll = !selected.Restart && other is not null && !samePath;
         }
 
-        var samePath = !string.IsNullOrWhiteSpace(frontendPath)
-            && string.Equals(frontendPath, backendPath, StringComparison.OrdinalIgnoreCase);
-        var warnDll = deploy.Kind == DeployKind.Frontend && !samePath;
-        var target = deploy.Kind switch
-        {
-            DeployKind.Frontend => "frontend",
-            DeployKind.Backend => "backend",
-            _ => "path",
-        };
         var lines = await _sites.DeployAsync(
             new DeployCall(
                 site,
                 deploy.Archive,
                 destination,
-                deploy.Kind != DeployKind.Frontend,
+                restart,
                 warnDll,
-                () => Confirm?.Invoke("压缩包含有 dll，确认覆盖到 Frontend 目录？") == true,
-                target),
+                () => Confirm?.Invoke("包含 dll，确认覆盖到这个目录？") == true,
+                targetName,
+                null,
+                null,
+                null,
+                OperationTerminal),
             cancellationToken).ConfigureAwait(false);
         return new TerminalResponse(TerminalAction.Continue, lines.Select(line => new TerminalLine([new TextPiece(line, null)])).ToArray());
     }
@@ -248,7 +310,7 @@ public sealed class TerminalSession
             var snapshot = await _provider.GetSnapshotAsync(cancellationToken).ConfigureAwait(false);
             RememberSites(snapshot);
             watch.Stop();
-            SnapshotLog.Write(_log, snapshot);
+            // SnapshotLog.Write(_log, snapshot);
             _log.Write("Information", "Collection", End(watch));
             var lines = StatusTable.Lines(snapshot, ps.All, ps.Filter, ps.Selectors)
                 .Select(pieces => new TerminalLine(pieces))
@@ -270,10 +332,10 @@ public sealed class TerminalSession
         catch (IisCollectionException ex)
         {
             watch.Stop();
-            if (ex.Partial is not null)
-            {
-                SnapshotLog.Write(_log, ex.Partial);
-            }
+            //if (ex.Partial is not null)
+            //{
+            //    SnapshotLog.Write(_log, ex.Partial);
+            //}
 
             _log.Write("Error", "Collection", $"硬性失败 {ex.Failure.Code}");
             if (ex.InnerException is not null)
