@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Globalization;
 using IisOps.Core;
 using IisOps.Data;
 using IisOps.Infrastructure;
@@ -6,16 +7,29 @@ using IisOps.Infrastructure;
 namespace IisOps.Service;
 
 /// <summary>
-/// 服务端唯一的 IIS 与数据库入口。所有连接进来的 Web 站点和桌面端共用这里的缓存：
-/// 快照按单次采集合并请求，站点目录和站点名短期缓存，部署路径整表缓存，启停和部署后立即失效。
+/// 服务端唯一的 IIS 与数据库入口。后台按 SnapshotSeconds 采集，页面和桌面端只读已经发布的缓存。
+/// 站点目录和站点名仍按 SiteCacheSeconds 短期缓存。启停和部署会叫醒采集，不再由读取本身去打 IIS。
 /// </summary>
-public sealed class IisRuntime
+public sealed class IisRuntime : IDisposable
 {
     private readonly IisSiteOperations _sites;
     private readonly CachedDeployPaths _paths;
+    private readonly TimeSpan _snapshotInterval;
     private readonly TimeSpan _siteLifetime;
     private readonly ConcurrentDictionary<string, (string? Path, DateTimeOffset At)> _roots = new(StringComparer.OrdinalIgnoreCase);
+    private readonly object _pulseGate = new();
+    private readonly object _pathGate = new();
+    private readonly CancellationTokenSource _stop = new();
+    private readonly Task _collector;
+    private TaskCompletionSource _pulse = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private StatusState _status = StatusState.Empty;
+    private PathState _pathState = PathState.Empty;
+    private long _requested;
+    private long _published = -1;
+    private long _pathToken;
+    private int _pathsReady;
     private (IReadOnlyList<string> Names, DateTimeOffset At)? _names;
+    private bool _disposed;
 
     public IisRuntime(FileLog log, OpsDatabase database, ServiceInfo info, TimeSpan snapshotInterval, TimeSpan siteLifetime)
     {
@@ -23,10 +37,11 @@ public sealed class IisRuntime
         Database = database;
         Info = info;
         Provider = new IisStatusProvider(log);
-        Cache = new SnapshotCache(Provider, snapshotInterval);
+        _snapshotInterval = snapshotInterval;
         _siteLifetime = siteLifetime;
         _paths = new CachedDeployPaths(database, siteLifetime);
         _sites = new IisSiteOperations(log, _paths, database);
+        _collector = Task.Run(() => LoopAsync(_stop.Token));
     }
 
     public FileLog Log { get; }
@@ -37,27 +52,38 @@ public sealed class IisRuntime
 
     public IisStatusProvider Provider { get; }
 
-    public SnapshotCache Cache { get; }
-
     public IisSiteOperations Sites => _sites;
 
+    public TimeSpan SnapshotInterval => _snapshotInterval;
+
+    /// <summary>force 和 maxAge 保留给旧调用方，不再据此触发采集。</summary>
     public async Task<SnapshotResult> SnapshotAsync(bool force, TimeSpan? maxAge, CancellationToken cancellationToken)
     {
-        var read = await Cache.ReadAsync(force, maxAge, cancellationToken).ConfigureAwait(false);
-        if (!read.FromCache)
-        {
-            //if (read.Snapshot is not null && !read.Stale)
-            //{
-            //    SnapshotLog.Write(Log, read.Snapshot);
-            //}
+        _ = force;
+        _ = maxAge;
+        await WaitAttemptedAsync(cancellationToken).ConfigureAwait(false);
+        var state = Volatile.Read(ref _status);
+        return new SnapshotResult(state.Snapshot, state.Stale, state.Error);
+    }
 
-            if (read.Error is IisFailure failure)
-            {
-                Log.Write("Error", "Collection", $"硬性失败 {failure.Code}");
-            }
+    public async Task<StatusFeed> ReadStatusAsync(bool full, long since, CancellationToken cancellationToken)
+    {
+        if (full)
+        {
+            await WaitFreshAsync(cancellationToken).ConfigureAwait(false);
+        }
+        else
+        {
+            await WaitAttemptedAsync(cancellationToken).ConfigureAwait(false);
         }
 
-        return new SnapshotResult(read.Snapshot, read.Stale, read.Error);
+        return ToFeed(Volatile.Read(ref _status), full, since);
+    }
+
+    public async Task<DeployPathFeed> ReadDeployPathsAsync(bool full, long since, CancellationToken cancellationToken)
+    {
+        await WaitPathsAsync(cancellationToken).ConfigureAwait(false);
+        return ToPathFeed(Volatile.Read(ref _pathState), full, since);
     }
 
     public SiteChange Change(string action, string nameOrId, string? actor, string? terminal)
@@ -114,6 +140,7 @@ public sealed class IisRuntime
     public void SetDeployPath(string siteName, bool frontend, string path, string? actor)
     {
         _sites.SetDeployPath(siteName, frontend, path);
+        PublishPathsAfterWrite();
         Log.Write("Information", "Deploy", $"设置部署路径 {siteName} {(frontend ? "frontend" : "backend")} 操作人={actor ?? ""}");
     }
 
@@ -126,7 +153,8 @@ public sealed class IisRuntime
         var saved = _sites.SaveTarget(siteId, target);
         if (saved.Error is null)
         {
-            Log.Write("Information", "Deploy", $"设置部署项 {saved.Id.ToString(System.Globalization.CultureInfo.InvariantCulture)} {target.Name} 操作人={actor ?? ""}");
+            PublishPathsAfterWrite();
+            Log.Write("Information", "Deploy", $"设置部署项 {saved.Id.ToString(CultureInfo.InvariantCulture)} {target.Name} 操作人={actor ?? ""}");
         }
 
         return saved;
@@ -138,7 +166,8 @@ public sealed class IisRuntime
         var error = _sites.ReorderTargets(items);
         if (error is null && items.Count > 0)
         {
-            Log.Write("Information", "Deploy", $"调整部署项顺序 {string.Join(",", items.Select(item => item.Id.ToString(System.Globalization.CultureInfo.InvariantCulture)))} 操作人={actor ?? ""}");
+            PublishPathsAfterWrite();
+            Log.Write("Information", "Deploy", $"调整部署项顺序 {string.Join(",", items.Select(item => item.Id.ToString(CultureInfo.InvariantCulture)))} 操作人={actor ?? ""}");
         }
 
         return error;
@@ -149,7 +178,8 @@ public sealed class IisRuntime
         var removed = _sites.DeleteTarget(id);
         if (removed)
         {
-            Log.Write("Information", "Deploy", $"删除部署项 {id.ToString(System.Globalization.CultureInfo.InvariantCulture)} 操作人={actor ?? ""}");
+            PublishPathsAfterWrite();
+            Log.Write("Information", "Deploy", $"删除部署项 {id.ToString(CultureInfo.InvariantCulture)} 操作人={actor ?? ""}");
         }
 
         return removed;
@@ -232,9 +262,378 @@ public sealed class IisRuntime
 
     public void Invalidate()
     {
-        Cache.Invalidate();
+        Interlocked.Increment(ref _requested);
         _roots.Clear();
         _names = null;
         _paths.Invalidate();
+    }
+
+    public void Dispose()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
+        _stop.Cancel();
+        lock (_pulseGate)
+        {
+            _published = _requested;
+        }
+
+        Volatile.Write(ref _pathsReady, 1);
+        Pulse();
+        try
+        {
+            _collector.Wait(TimeSpan.FromSeconds(2));
+        }
+        catch (AggregateException)
+        {
+        }
+
+        _stop.Dispose();
+    }
+
+    private async Task LoopAsync(CancellationToken cancellationToken)
+    {
+        while (!cancellationToken.IsCancellationRequested)
+        {
+            long target;
+            lock (_pulseGate)
+            {
+                target = _requested;
+            }
+
+            try
+            {
+                await CycleAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                MarkPublished(target);
+                break;
+            }
+            catch (Exception ex)
+            {
+                Log.WriteException(ex);
+                PublishStatusFailure(IisFailure.For(IisErrorCodes.Unexpected));
+            }
+
+            MarkPublished(target);
+            if (Volatile.Read(ref _requested) > target)
+            {
+                continue;
+            }
+
+            try
+            {
+                await WaitIntervalAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                break;
+            }
+        }
+    }
+
+    private async Task CycleAsync(CancellationToken cancellationToken)
+    {
+        var status = CollectStatusAsync(cancellationToken);
+        var paths = Task.Run(RefreshPaths, cancellationToken);
+        await Task.WhenAll(status, paths).ConfigureAwait(false);
+    }
+
+    private async Task CollectStatusAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            var snapshot = await Provider.GetSnapshotAsync(cancellationToken).ConfigureAwait(false);
+            PublishStatus(snapshot);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (IisCollectionException ex)
+        {
+            Log.Write("Error", "Collection", $"硬性失败 {ex.Failure.Code}");
+            PublishStatusFailure(ex.Failure);
+        }
+    }
+
+    private void PublishStatus(IisSnapshot snapshot)
+    {
+        var current = Volatile.Read(ref _status);
+        var incoming = new List<(string Key, SiteModel Value, string Fingerprint)>(snapshot.Sites.Count);
+        foreach (var site in snapshot.Sites)
+        {
+            incoming.Add((site.Id.ToString(CultureInfo.InvariantCulture), site, SiteChangeFingerprint.Of(site)));
+        }
+
+        var board = ChangeBoard<SiteModel>.Diff(current.Board, incoming);
+        if (!current.Ready)
+        {
+            Log.Write("Information", "Collection", $"已采集 {snapshot.Sites.Count.ToString(CultureInfo.InvariantCulture)} 个站点");
+        }
+
+        Volatile.Write(ref _status, new StatusState(board, snapshot, false, null));
+        Pulse();
+    }
+
+    private void PublishStatusFailure(IisFailure failure)
+    {
+        var current = Volatile.Read(ref _status);
+        Volatile.Write(ref _status, new StatusState(current.Board, current.Snapshot, current.Snapshot is not null, failure));
+        Pulse();
+    }
+
+    private void RefreshPaths()
+    {
+        long token;
+        lock (_pathGate)
+        {
+            token = _pathToken;
+        }
+
+        IReadOnlyList<DeployItem> items;
+        try
+        {
+            items = _paths.Reload();
+        }
+        catch (Exception ex)
+        {
+            Log.WriteException(ex);
+            Volatile.Write(ref _pathsReady, 1);
+            Pulse();
+            return;
+        }
+
+        PublishPathItems(items, token, fromCollector: true);
+        Volatile.Write(ref _pathsReady, 1);
+        Pulse();
+    }
+
+    private void PublishPathsAfterWrite()
+    {
+        IReadOnlyList<DeployItem> items;
+        try
+        {
+            items = _paths.All();
+        }
+        catch (Exception ex)
+        {
+            Log.WriteException(ex);
+            return;
+        }
+
+        lock (_pathGate)
+        {
+            _pathToken++;
+            var board = DiffPaths(_pathState.Board, items);
+            Volatile.Write(ref _pathState, new PathState(board));
+        }
+
+        Volatile.Write(ref _pathsReady, 1);
+        Pulse();
+    }
+
+    private void PublishPathItems(IReadOnlyList<DeployItem> items, long token, bool fromCollector)
+    {
+        lock (_pathGate)
+        {
+            if (fromCollector && token != _pathToken)
+            {
+                return;
+            }
+
+            var board = DiffPaths(_pathState.Board, items);
+            Volatile.Write(ref _pathState, new PathState(board));
+        }
+    }
+
+    private static ChangeBoard<DeployPathGroupData> DiffPaths(ChangeBoard<DeployPathGroupData> previous, IReadOnlyList<DeployItem> items)
+    {
+        var incoming = new List<(string Key, DeployPathGroupData Value, string Fingerprint)>();
+        foreach (var group in DeployPathGroups.Group(items))
+        {
+            incoming.Add((group.SiteId.ToString(CultureInfo.InvariantCulture), group, DeployPathGroups.Fingerprint(group)));
+        }
+
+        return ChangeBoard<DeployPathGroupData>.Diff(previous, incoming);
+    }
+
+    private async Task WaitFreshAsync(CancellationToken cancellationToken)
+    {
+        while (true)
+        {
+            Task wait;
+            lock (_pulseGate)
+            {
+                if (Volatile.Read(ref _published) >= Volatile.Read(ref _requested))
+                {
+                    return;
+                }
+
+                wait = _pulse.Task;
+            }
+
+            await wait.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private async Task WaitAttemptedAsync(CancellationToken cancellationToken)
+    {
+        while (Volatile.Read(ref _published) < 0)
+        {
+            Task wait;
+            lock (_pulseGate)
+            {
+                if (Volatile.Read(ref _published) >= 0)
+                {
+                    return;
+                }
+
+                wait = _pulse.Task;
+            }
+
+            await wait.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private async Task WaitPathsAsync(CancellationToken cancellationToken)
+    {
+        while (Volatile.Read(ref _pathsReady) == 0)
+        {
+            Task wait;
+            lock (_pulseGate)
+            {
+                if (Volatile.Read(ref _pathsReady) != 0)
+                {
+                    return;
+                }
+
+                wait = _pulse.Task;
+            }
+
+            await wait.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private async Task WaitIntervalAsync(CancellationToken cancellationToken)
+    {
+        var due = DateTimeOffset.UtcNow + _snapshotInterval;
+        while (DateTimeOffset.UtcNow < due)
+        {
+            if (Volatile.Read(ref _requested) > Volatile.Read(ref _published))
+            {
+                return;
+            }
+
+            var slice = due - DateTimeOffset.UtcNow;
+            if (slice > TimeSpan.FromMilliseconds(200))
+            {
+                slice = TimeSpan.FromMilliseconds(200);
+            }
+
+            if (slice <= TimeSpan.Zero)
+            {
+                return;
+            }
+
+            await Task.Delay(slice, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private void MarkPublished(long target)
+    {
+        lock (_pulseGate)
+        {
+            if (_published < target)
+            {
+                _published = target;
+            }
+        }
+
+        Pulse();
+    }
+
+    private void Pulse()
+    {
+        TaskCompletionSource current;
+        lock (_pulseGate)
+        {
+            current = _pulse;
+            _pulse = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+
+        current.TrySetResult();
+    }
+
+    private static StatusFeed ToFeed(StatusState state, bool full, long since)
+    {
+        var snapshot = state.Snapshot;
+        var rows = new List<SiteChangeRow>();
+        foreach (var entry in state.Board.Select(full, since)
+            .OrderBy(item => item.Value.Id))
+        {
+            rows.Add(new SiteChangeRow(full ? ChangeKind.Current : entry.Kind, entry.Revision, entry.Value));
+        }
+
+        return new StatusFeed(
+            state.Board.Revision,
+            full,
+            state.Ready,
+            snapshot?.ServerName ?? "",
+            snapshot?.CollectedAt ?? default,
+            full ? snapshot?.WorkingSetBytes ?? 0 : 0,
+            snapshot?.Warnings ?? [],
+            state.Stale,
+            state.Error,
+            full ? snapshot?.ApplicationPools ?? [] : [],
+            rows);
+    }
+
+    private static DeployPathFeed ToPathFeed(PathState state, bool full, long since)
+    {
+        var rows = new List<DeployPathChange>();
+        foreach (var entry in state.Board.Select(full, since).OrderBy(item => item.Value.SiteId))
+        {
+            rows.Add(new DeployPathChange(full ? ChangeKind.Current : entry.Kind, entry.Revision, entry.Value));
+        }
+
+        return new DeployPathFeed(state.Board.Revision, full, rows);
+    }
+
+    private sealed class StatusState
+    {
+        public static readonly StatusState Empty = new(ChangeBoard<SiteModel>.Empty, null, false, null);
+
+        public StatusState(ChangeBoard<SiteModel> board, IisSnapshot? snapshot, bool stale, IisFailure? error)
+        {
+            Board = board;
+            Snapshot = snapshot;
+            Stale = stale;
+            Error = error;
+        }
+
+        public ChangeBoard<SiteModel> Board { get; }
+
+        public IisSnapshot? Snapshot { get; }
+
+        public bool Stale { get; }
+
+        public IisFailure? Error { get; }
+
+        public bool Ready => Snapshot is not null;
+    }
+
+    private sealed class PathState
+    {
+        public static readonly PathState Empty = new(ChangeBoard<DeployPathGroupData>.Empty);
+
+        public PathState(ChangeBoard<DeployPathGroupData> board) => Board = board;
+
+        public ChangeBoard<DeployPathGroupData> Board { get; }
     }
 }

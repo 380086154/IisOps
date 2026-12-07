@@ -127,8 +127,21 @@ public sealed class RemoteSiteOperations : ISiteOperations
 
     public IReadOnlyList<DeployItem> DeployPaths()
     {
-        var body = Call(() => _client.GetAsync<PathsBody>("api/deploy-paths", CancellationToken.None), null);
-        return body?.Items?.Select(row => new DeployItem(row.Id, row.SiteId, row.Site ?? "", row.Name ?? "", row.Path, row.Restart, row.Sort)).ToArray() ?? [];
+        var body = Call(() => _client.GetAsync<PathsBody>("api/deploy-paths?full=true", CancellationToken.None), null);
+        if (body is null)
+        {
+            return [];
+        }
+
+        if (body.Sites is not null)
+        {
+            return body.Sites
+                .Where(group => !string.Equals(group.Change, "deleted", StringComparison.Ordinal))
+                .SelectMany(group => (group.Paths ?? []).Select(row => new DeployItem(row.Id, group.SiteId, group.Site ?? "", row.Name ?? "", row.Path, row.Restart, row.Sort)))
+                .ToArray();
+        }
+
+        return body.Items?.Select(row => new DeployItem(row.Id, row.SiteId, row.Site ?? "", row.Name ?? "", row.Path, row.Restart, row.Sort)).ToArray() ?? [];
     }
 
     public async Task<IReadOnlyList<string>> DeployAsync(DeployCall call, CancellationToken cancellationToken = default)
@@ -463,7 +476,11 @@ public sealed class RemoteSiteOperations : ISiteOperations
 
     private sealed record SiteIdBody(long Id);
 
-    private sealed record PathsBody(PathItem[]? Items);
+    private sealed record PathsBody(PathGroup[]? Sites, PathItem[]? Items);
+
+    private sealed record PathGroup(long SiteId, string? Site, string? Change, PathEntry[]? Paths);
+
+    private sealed record PathEntry(long Id, string? Name, string? Path, bool Restart, int Sort);
 
     private sealed record PathItem(long Id, long SiteId, string? Site, string? Name, string? Path, bool Restart, int Sort);
 

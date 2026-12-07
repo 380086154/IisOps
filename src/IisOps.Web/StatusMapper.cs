@@ -16,8 +16,22 @@ public static class StatusMapper
         stale,
         warnings = snapshot.Warnings,
         error = error is null ? null : new { code = error.Value.Code, message = error.Value.Message },
-        sites = snapshot.Sites.Select(Site).ToArray(),
+        sites = snapshot.Sites.Select(site => Site(site)).ToArray(),
         applicationPools = snapshot.ApplicationPools.Select(Pool).ToArray(),
+    };
+
+    public static object FromFeed(StatusFeed feed) => new
+    {
+        revision = feed.Revision,
+        full = feed.Full,
+        serverName = feed.ServerName,
+        collectedAt = feed.CollectedAt,
+        workingSetBytes = feed.WorkingSetBytes,
+        stale = feed.Stale,
+        warnings = feed.Warnings,
+        error = feed.Error is null ? null : new { code = feed.Error.Value.Code, message = feed.Error.Value.Message },
+        sites = feed.Sites.Select(row => Site(row.Site, row.Change)).ToArray(),
+        applicationPools = feed.ApplicationPools.Select(Pool).ToArray(),
     };
 
     public static object ErrorBody(IisFailure failure) => new
@@ -28,8 +42,9 @@ public static class StatusMapper
 
     public static object One(SiteModel site) => Site(site);
 
-    private static object Site(SiteModel site) => new
+    private static object Site(SiteModel site, string? change = null) => new
     {
+        change,
         id = site.Id,
         name = site.Name,
         rawState = site.RawState,

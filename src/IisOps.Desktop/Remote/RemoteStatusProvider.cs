@@ -19,8 +19,8 @@ public sealed class RemoteStatusProvider : IIisStatusProvider
         SnapshotResult result;
         try
         {
-            // docker stats 每 2 秒刷新一次，maxAge 小于刷新间隔才能算出 CPU 增量；服务端会合并多个终端的同一次采集。
-            result = await _client.GetAsync<SnapshotResult>("api/snapshot?maxAge=1", cancellationToken).ConfigureAwait(false);
+            // 服务端自己按 SnapshotSeconds 采集。这里只读已经发布的缓存，不再用 maxAge 逼它立刻再采一次。
+            result = await _client.GetAsync<SnapshotResult>("api/snapshot", cancellationToken).ConfigureAwait(false);
         }
         catch (RemoteException ex)
         {

@@ -63,7 +63,11 @@ app.Use(async (context, next) =>
 });
 app.MapHub<IisHub>(ServiceHub.Path);
 app.Lifetime.ApplicationStarted.Register(() => log.Write("Information", "Startup", $"已监听 {string.Join(", ", app.Urls)}"));
-app.Lifetime.ApplicationStopping.Register(log.Dispose);
+app.Lifetime.ApplicationStopping.Register(() =>
+{
+    runtime.Dispose();
+    log.Dispose();
+});
 app.Run();
 return 0;
 

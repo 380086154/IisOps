@@ -66,21 +66,30 @@ public static class OpsEndpoints
             await http.SignOutAsync();
             return Results.Ok();
         });
-        app.MapGet("/api/deploy-paths", async (CancellationToken ct) =>
+        app.MapGet("/api/deploy-paths", async (bool? full, long? since, CancellationToken ct) =>
         {
-            var items = await service.DeployPathsAsync(ct);
+            var complete = full == true || since is null;
+            var feed = await service.ReadDeployPathsAsync(complete, since ?? 0, ct);
             return Results.Json(new
             {
-                defaults = DeployTargetRules.Defaults(null, null).Select(target => new { name = target.Name, path = target.Path, restart = target.Restart, sort = target.Sort }),
-                items = items.Select(item => new
+                revision = feed.Revision,
+                full = feed.Full,
+                defaults = feed.Full
+                    ? DeployTargetRules.Defaults(null, null).Select(target => new { name = target.Name, path = target.Path, restart = target.Restart, sort = target.Sort })
+                    : null,
+                sites = feed.Sites.Select(row => new
                 {
-                    id = item.Id,
-                    siteId = item.SiteId,
-                    site = item.SiteName,
-                    name = item.Name,
-                    path = item.Path,
-                    restart = item.Restart,
-                    sort = item.Sort,
+                    siteId = row.Group.SiteId,
+                    site = row.Group.Site,
+                    change = row.Change,
+                    paths = row.Group.Paths.Select(item => new
+                    {
+                        id = item.Id,
+                        name = item.Name,
+                        path = item.Path,
+                        restart = item.Restart,
+                        sort = item.Sort,
+                    }),
                 }),
             });
         });
@@ -316,12 +325,15 @@ public static class OpsEndpoints
         });
         app.MapGet("/api/snapshot", async (bool? force, double? maxAge, CancellationToken ct) =>
             Results.Json(await service.SnapshotAsync(force == true, maxAge, ct), StatusMapper.Json));
-        app.MapGet("/api/status", async (bool? force, CancellationToken ct) =>
+        // full=true 返回整份缓存。since 只返回修订号更大的站点。两者都不传时返回整份，避免旧页面把增量误当成全量。
+        // force 不再触发 IIS 采集，只是整份缓存的别名。
+        app.MapGet("/api/status", async (bool? full, bool? force, long? since, CancellationToken ct) =>
         {
-            var read = await service.SnapshotAsync(force == true, null, ct);
-            return read.Snapshot is null
-                ? Problem(read.Error)
-                : Results.Json(StatusMapper.Document(read.Snapshot, read.Stale, read.Error), StatusMapper.Json);
+            var complete = full == true || force == true || since is null;
+            var feed = await service.ReadStatusAsync(complete, since ?? 0, ct);
+            return feed.Ready
+                ? Results.Json(StatusMapper.FromFeed(feed), StatusMapper.Json)
+                : Problem(feed.Error);
         });
         app.MapGet("/api/sites", async (CancellationToken ct) =>
         {

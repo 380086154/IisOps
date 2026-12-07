@@ -13,6 +13,10 @@ public static class ServiceHub
 
     public const string Snapshot = nameof(Snapshot);
 
+    public const string ReadStatus = nameof(ReadStatus);
+
+    public const string ReadDeployPaths = nameof(ReadDeployPaths);
+
     public const string Start = nameof(Start);
 
     public const string Stop = nameof(Stop);

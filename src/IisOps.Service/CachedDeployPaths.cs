@@ -29,6 +29,12 @@ public sealed class CachedDeployPaths : IDeployPathStore
             }
         }
 
+        return Reload();
+    }
+
+    /// <summary>给后台对账用，不看过期时间，读完后同时刷新内存表。</summary>
+    public IReadOnlyList<DeployItem> Reload()
+    {
         var rows = _inner.All();
         lock (_gate)
         {

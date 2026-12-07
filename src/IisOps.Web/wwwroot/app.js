@@ -9,6 +9,10 @@ const state = {
   statuses: new Set(),
   expanded: new Set(),
   failures: 0,
+  revision: 0,
+  ready: false,
+  pathsRevision: 0,
+  pathsReady: false,
   timer: 0,
   busy: false,
   deploying: false,
@@ -106,9 +110,10 @@ function schedule() {
   }
 }
 
-async function load(force) {
+async function load(full) {
   try {
-    const response = await api(force ? "/api/status?force=true" : "/api/status");
+    const complete = full || !state.ready;
+    const response = await api(complete ? "/api/status?full=true" : `/api/status?since=${state.revision}`);
     const body = await response.json();
     if (!response.ok) {
       fail(body.message || body.code || "采集失败");
@@ -116,19 +121,48 @@ async function load(force) {
     }
 
     state.failures = 0;
-    state.sites = body.sites || [];
-    const pathResponse = await api("/api/deploy-paths");
-    if (pathResponse.ok) applyPaths(await pathResponse.json());
-    state.serverName = body.serverName || "";
-    state.collectedAt = body.collectedAt || "";
+    const sites = body.sites || [];
+    if (body.full || !state.ready) {
+      state.sites = sites;
+      state.ready = true;
+    } else if (sites.length) {
+      mergeSites(sites);
+    }
+    if (body.revision != null) state.revision = body.revision;
+    const pathComplete = full || !state.pathsReady;
+    const pathResponse = await api(pathComplete ? "/api/deploy-paths?full=true" : `/api/deploy-paths?since=${state.pathsRevision}`);
+    let pathsChanged = false;
+    if (pathResponse.ok) {
+      const payload = await pathResponse.json();
+      pathsChanged = !!payload.full || (payload.sites || []).length > 0;
+      applyPaths(payload);
+    }
+    state.serverName = body.serverName || state.serverName;
+    state.collectedAt = body.collectedAt || state.collectedAt;
     const error = body.stale && body.error ? body.error.message : "";
     if (error && !state.busy) banner.textContent = error;
     meta.textContent = `${state.serverName} · ${formatTime(state.collectedAt)}${body.stale ? " · 沿用上一份" : ""}`;
-    renderCounts();
-    render();
+    if (body.full || sites.length || pathsChanged) {
+      renderCounts();
+      render();
+    }
   } catch (error) {
     fail(error.message);
   }
+}
+
+function mergeSites(changes) {
+  const map = new Map(state.sites.map((site) => [String(site.id), site]));
+  for (const site of changes) {
+    const id = String(site.id);
+    if (site.change === "deleted") {
+      map.delete(id);
+      state.expanded.delete(id);
+    } else {
+      map.set(id, site);
+    }
+  }
+  state.sites = [...map.values()];
 }
 
 function fail(message) {
@@ -325,8 +359,28 @@ function detailText(site) {
 }
 
 function applyPaths(payload) {
-  state.defaults = payload?.defaults || [];
-  state.paths = payload?.items || [];
+  if (payload?.defaults) state.defaults = payload.defaults;
+  const groups = payload?.sites || [];
+  if (payload?.full || !state.pathsReady) {
+    state.paths = flattenPaths(groups.filter((group) => group.change !== "deleted"));
+    state.pathsReady = true;
+  } else {
+    for (const group of groups) {
+      state.paths = state.paths.filter((item) => item.siteId !== group.siteId);
+      if (group.change !== "deleted") state.paths.push(...flattenPaths([group]));
+    }
+  }
+  if (payload?.revision != null) state.pathsRevision = payload.revision;
+}
+
+function flattenPaths(groups) {
+  const rows = [];
+  for (const group of groups) {
+    for (const item of group.paths || []) {
+      rows.push({ ...item, siteId: group.siteId, site: group.site });
+    }
+  }
+  return rows;
 }
 
 function targetsFor(site) {
@@ -683,7 +737,7 @@ async function persistOne(target) {
 }
 
 async function refreshPaths() {
-  const paths = await api("/api/deploy-paths");
+  const paths = await api("/api/deploy-paths?full=true");
   if (paths.ok) applyPaths(await paths.json());
 }
 

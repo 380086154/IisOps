@@ -19,6 +19,12 @@ public sealed class IisService
     public Task<SnapshotResult> SnapshotAsync(bool force, double? maxAgeSeconds, CancellationToken ct) =>
         _client.InvokeAsync<SnapshotResult>(ServiceHub.Snapshot, [force, maxAgeSeconds], ct);
 
+    public Task<StatusFeed> ReadStatusAsync(bool full, long since, CancellationToken ct) =>
+        _client.InvokeAsync<StatusFeed>(ServiceHub.ReadStatus, [full, since], ct);
+
+    public Task<DeployPathFeed> ReadDeployPathsAsync(bool full, long since, CancellationToken ct) =>
+        _client.InvokeAsync<DeployPathFeed>(ServiceHub.ReadDeployPaths, [full, since], ct);
+
     public Task<SiteChange> ChangeAsync(string action, string site, string? actor, string? terminal, CancellationToken ct)
     {
         var method = action switch

@@ -19,6 +19,12 @@ public sealed class IisHub : Hub
     public Task<SnapshotResult> Snapshot(bool force, double? maxAgeSeconds) =>
         _runtime.SnapshotAsync(force, maxAgeSeconds is > 0 ? TimeSpan.FromSeconds(maxAgeSeconds.Value) : null, Context.ConnectionAborted);
 
+    public Task<StatusFeed> ReadStatus(bool full, long since) =>
+        _runtime.ReadStatusAsync(full, since, Context.ConnectionAborted);
+
+    public Task<DeployPathFeed> ReadDeployPaths(bool full, long since) =>
+        _runtime.ReadDeployPathsAsync(full, since, Context.ConnectionAborted);
+
     public Task<SiteChange> Start(string site, string? actor, string? terminal) => Task.Run(() => _runtime.Change("start", site, actor, terminal));
 
     public Task<SiteChange> Stop(string site, string? actor, string? terminal) => Task.Run(() => _runtime.Change("stop", site, actor, terminal));
