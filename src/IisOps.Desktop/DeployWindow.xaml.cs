@@ -561,17 +561,23 @@ public partial class DeployWindow : Window
 
     private void AcceptPaths(IReadOnlyList<string> paths, bool fromFolder)
     {
-        var many = paths.Count > 1;
         foreach (var path in paths)
         {
             if (Directory.Exists(path))
             {
-                foreach (var file in Directory.EnumerateFiles(path, "*", SearchOption.AllDirectories))
+                var full = Path.GetFullPath(path);
+                var folderName = Path.GetFileName(full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+                var options = new EnumerationOptions
                 {
-                    var relative = Path.GetRelativePath(path, file).Replace('\\', '/');
-                    if (many)
+                    RecurseSubdirectories = true,
+                    AttributesToSkip = FileAttributes.ReparsePoint,
+                };
+                foreach (var file in Directory.EnumerateFiles(full, "*", options))
+                {
+                    var relative = DeployFiles.InsideFolder(folderName, Path.GetRelativePath(full, file));
+                    if (relative is null)
                     {
-                        relative = Path.GetFileName(path.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)) + "/" + relative;
+                        continue;
                     }
 
                     AddFile(file, relative, fromFolder: true);
@@ -579,7 +585,13 @@ public partial class DeployWindow : Window
             }
             else if (File.Exists(path))
             {
-                AddFile(path, Path.GetFileName(path), fromFolder);
+                var name = DeployFiles.SafeRelative(Path.GetFileName(path));
+                if (name is null)
+                {
+                    continue;
+                }
+
+                AddFile(path, name, fromFolder);
             }
         }
 
@@ -601,7 +613,7 @@ public partial class DeployWindow : Window
     {
         FilePanel.Children.Clear();
         DropHint.Text = _files.Count == 0
-            ? "把文件或文件夹拖到这里。单个压缩包会解压覆盖，多个文件或文件夹按原样覆盖。也可以继续往这里拖。"
+            ? "把文件或文件夹拖到这里。单个压缩包会解压覆盖，文件夹会保留目录。也可以继续往这里拖。"
             : $"{_files.Count.ToString(System.Globalization.CultureInfo.InvariantCulture)} 个文件。可以继续拖入，确认后才上传。";
         foreach (var file in _files.ToArray())
         {

@@ -44,6 +44,26 @@ public static class DeployFiles
     }
 
     /// <summary>
+    /// 拖放或选择的文件夹保留文件夹名。相对路径跑出该文件夹（例如目录联接）时返回 null。
+    /// </summary>
+    public static string? InsideFolder(string? folderName, string? relativeInside)
+    {
+        var name = SafeRelative(folderName);
+        if (name is null || name.Contains('/'))
+        {
+            return null;
+        }
+
+        var inner = SafeRelative(relativeInside);
+        if (inner is null)
+        {
+            return null;
+        }
+
+        return name + "/" + inner;
+    }
+
+    /// <summary>
     /// 覆盖时保留环境配置，避免把别的机器上的配置写进站点。
     /// 只看文件名，不区分大小写：appsettings.json、appsettings.*.json、web.config、web.*.config、app.config。
     /// </summary>

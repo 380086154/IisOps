@@ -56,6 +56,17 @@ public class DeployTargetTests
     }
 
     [Theory]
+    [InlineData("123", "a.dll/lib.txt", "123/a.dll/lib.txt")]
+    [InlineData("123", "index.html", "123/index.html")]
+    [InlineData("123", "../secret.txt", null)]
+    [InlineData("..", "a.txt", null)]
+    [InlineData("123", "a.dll/../../outside.txt", null)]
+    public void DroppedFolderKeepsItsName(string folder, string inside, string? expected)
+    {
+        Assert.Equal(expected, DeployFiles.InsideFolder(folder, inside));
+    }
+
+    [Theory]
     [InlineData("appsettings.json", true)]
     [InlineData(@"config\AppSettings.Production.json", true)]
     [InlineData("Web.config", true)]
