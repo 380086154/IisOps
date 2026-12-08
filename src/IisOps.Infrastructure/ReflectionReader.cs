@@ -24,6 +24,8 @@ internal static class ReflectionReader
         "Count",
         "Protocol",
         "BindingInformation",
+        "ProcessModel",
+        "IdleTimeout",
     };
 
     public static (IReadOnlyList<RawPool> Pools, IReadOnlyList<RawSite> Sites) Read(object manager, CancellationToken cancellationToken = default)
@@ -93,7 +95,7 @@ internal static class ReflectionReader
             }
         }
 
-        return new RawPool(name, state, stateFault, workers, workersFault, workerFaults);
+        return new RawPool(name, state, stateFault, workers, workersFault, workerFaults, IdleOf(pool));
     }
 
     private static RawSite ReadSite(object site)
@@ -144,6 +146,19 @@ internal static class ReflectionReader
         Guid guid => guid.ToString("D"),
         _ => value.ToString(),
     };
+
+    private static TimeSpan? IdleOf(object pool)
+    {
+        try
+        {
+            var model = Property(pool, "ProcessModel");
+            return model is null ? null : Property(model, "IdleTimeout") as TimeSpan?;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return null;
+        }
+    }
 
     private static object? Property(object instance, string name)
     {

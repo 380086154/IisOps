@@ -18,7 +18,8 @@ public sealed record PoolObservation(
     string? RawState,
     bool WorkersRead,
     IReadOnlyList<WorkerObservation> Workers,
-    IReadOnlyList<string> Notices);
+    IReadOnlyList<string> Notices,
+    TimeSpan? IdleTimeout = null);
 
 public sealed record BindingObservation(string Protocol, string Information);
 
@@ -102,6 +103,8 @@ public sealed class PoolModel
     public required bool WorkersRead { get; init; }
 
     public required IReadOnlyList<WorkerModel> Workers { get; init; }
+
+    public TimeSpan? IdleTimeout { get; init; }
 }
 
 public sealed class SiteModel

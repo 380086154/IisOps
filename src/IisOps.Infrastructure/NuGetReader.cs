@@ -69,7 +69,16 @@ internal static class NuGetReader
             workers = list.Count == 0 ? null : list;
         }
 
-        return new RawPool(pool.Name, state, stateFault, workers, workersFault, workerFaults);
+        TimeSpan? idle = null;
+        try
+        {
+            idle = pool.ProcessModel.IdleTimeout;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+        }
+
+        return new RawPool(pool.Name, state, stateFault, workers, workersFault, workerFaults, idle);
     }
 
     private static RawSite ReadSite(Site site)

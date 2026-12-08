@@ -84,6 +84,7 @@ public static class SnapshotComposer
             RawState = pool.RawState,
             WorkersRead = pool.WorkersRead,
             Workers = workers,
+            IdleTimeout = pool.IdleTimeout,
         };
     }
 

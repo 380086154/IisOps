@@ -8,7 +8,8 @@ internal sealed record RawPool(
     ReadFault? StateFault,
     IReadOnlyList<RawWorker>? Workers,
     ReadFault? WorkersFault,
-    IReadOnlyList<ReadFault> WorkerFaults);
+    IReadOnlyList<ReadFault> WorkerFaults,
+    TimeSpan? IdleTimeout = null);
 
 internal sealed record RawApp(string Path, string PoolName);
 

@@ -132,7 +132,7 @@ public sealed class IisStatusProvider : IIisStatusProvider
             cancellationToken.ThrowIfCancellationRequested();
             workers.Add(MapWorker(worker));
         }
-        return new PoolObservation(pool.Name, pool.State, workersReadable, workers, notices);
+        return new PoolObservation(pool.Name, pool.State, workersReadable, workers, notices, pool.IdleTimeout);
     }
 
     private static SiteObservation MapSite(
