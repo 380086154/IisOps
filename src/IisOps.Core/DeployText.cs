@@ -5,7 +5,7 @@ namespace IisOps.Core;
 public static class DeployText
 {
     public static string At(DateTimeOffset moment, string text) =>
-        moment.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) + " " + text;
+        moment.ToUniversalTime().ToString("yyyy-MM-dd HH:mm:ss'Z'", CultureInfo.InvariantCulture) + " " + text;
 
     public static string Command(string site, string archive, string target, string destination) =>
         $"iis deploy {site}  {archive} --target {target} {destination}";

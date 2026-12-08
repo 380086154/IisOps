@@ -324,7 +324,8 @@ public class CommandParserTests
         var rendered = lines.Skip(1).Select(line => string.Concat(line.Select(piece => piece.Text))).ToArray();
         var small = rendered.Single(line => line.StartsWith("small", StringComparison.Ordinal));
         var large = rendered.Single(line => line.StartsWith("large", StringComparison.Ordinal));
-        Assert.Contains("2026-11-23 07:00:00", small, StringComparison.Ordinal);
+        var started = collected.AddHours(-1).ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
+        Assert.Contains(started, small, StringComparison.Ordinal);
         Assert.DoesNotContain("+", small, StringComparison.Ordinal);
         Assert.EndsWith("Memory", header, StringComparison.Ordinal);
         Assert.EndsWith("2.0 KiB", large, StringComparison.Ordinal);

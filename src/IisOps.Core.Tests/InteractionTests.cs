@@ -90,7 +90,7 @@ public class InteractionTests
         Assert.Equal(one.Length, two.Length);
         Assert.Equal(two.Length, three.Length);
         Assert.Equal(
-            "2026-11-23 12:05:01 已定位站点目录：C:\\inetpub\\wwwroot\\api。",
+            "2026-11-23 04:05:01Z 已定位站点目录：C:\\inetpub\\wwwroot\\api。",
             DeployText.At(new DateTimeOffset(2026, 11, 23, 12, 5, 1, TimeSpan.FromHours(8)), "已定位站点目录：C:\\inetpub\\wwwroot\\api。"));
         Assert.Equal("部署耗时：12.35 秒。", DeployText.Duration(TimeSpan.FromMilliseconds(12350)));
         Assert.Equal(

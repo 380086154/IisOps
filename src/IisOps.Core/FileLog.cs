@@ -110,7 +110,7 @@ public sealed class FileLog : IDisposable, IDiagnosticLog
         }
 
         Directory.CreateDirectory(_directory);
-        _path = NextPath(DateTime.Now);
+        _path = NextPath(DateTime.UtcNow);
         var stream = new FileStream(_path, FileMode.Append, FileAccess.Write, FileShare.ReadWrite);
         _writer = new StreamWriter(stream, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false))
         {
@@ -187,7 +187,7 @@ public sealed class FileLog : IDisposable, IDiagnosticLog
     }
 
     private static string Timestamp() =>
-        DateTimeOffset.Now.ToString("yyyy-MM-ddTHH:mm:ss.fffzzz", CultureInfo.InvariantCulture);
+        DateTimeOffset.UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffzzz", CultureInfo.InvariantCulture);
 }
 
 internal readonly record struct LogFileKey(string Date, int Sequence) : IComparable<LogFileKey>

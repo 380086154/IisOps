@@ -776,7 +776,7 @@ public static class StatusTable
                 PoolText(site),
                 JoinWorkerText(workers, worker => worker.ProcessId.ToString(CultureInfo.InvariantCulture)),
                 PortText(site),
-                JoinWorkerText(workers, worker => worker.StartedAt?.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) ?? DisplayStatusRules.Missing),
+                JoinWorkerText(workers, worker => worker.StartedAt?.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) ?? DisplayStatusRules.Missing),
                 MemoryText.Format(site.WorkingSetBytes),
             ]);
     }
