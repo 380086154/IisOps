@@ -15,6 +15,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <ProjectReference Include="..\IisOps.Web\IisOps.Web.csproj" />
   </ItemGroup>
 </Project>

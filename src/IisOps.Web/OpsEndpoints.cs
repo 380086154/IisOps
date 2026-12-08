@@ -50,7 +50,8 @@ public static class OpsEndpoints
             var result = await service.LoginAsync(body.Email ?? "", body.Password ?? "", ct);
             if (!result.Ok)
             {
-                return Results.Json(new { message = "邮箱或密码不对。" }, statusCode: StatusCodes.Status401Unauthorized);
+                var code = result.Code ?? "auth.invalid";
+                return Results.Json(new { code, message = Copy.Zh(code) }, statusCode: StatusCodes.Status401Unauthorized);
             }
 
             var claims = new List<Claim>
@@ -59,7 +60,7 @@ public static class OpsEndpoints
                 new(ClaimTypes.Role, result.Admin ? "admin" : "user"),
             };
             await http.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme, new ClaimsPrincipal(new ClaimsIdentity(claims, CookieAuthenticationDefaults.AuthenticationScheme)));
-            return Results.Ok();
+            return Results.Json(new { language = result.Language, timeZone = result.TimeZone, admin = result.Admin });
         });
         app.MapPost("/api/logout", async (HttpContext http) =>
         {
@@ -93,6 +94,24 @@ public static class OpsEndpoints
                 }),
             });
         });
+        app.MapGet("/api/deployments/latest", async (long? siteId, string? site, CancellationToken ct) =>
+        {
+            var row = await service.LatestDeploymentAsync(siteId ?? 0, site, ct);
+            if (row is null)
+            {
+                return Results.NotFound();
+            }
+
+            return Results.Json(new
+            {
+                id = row.Id.ToString(),
+                archive = row.Archive,
+                siteName = row.SiteName,
+                target = row.Target,
+                succeeded = row.Succeeded,
+                createdAt = row.CreatedAt,
+            });
+        });
         app.MapGet("/api/deployments", async (int? skip, int? take, CancellationToken ct) =>
         {
             var page = await service.DeploymentsAsync(skip ?? 0, take ?? 20, ct);
@@ -113,7 +132,9 @@ public static class OpsEndpoints
                     succeeded = item.Succeeded,
                     fileCount = item.FileCount,
                     seconds = item.Seconds,
-                    createdAt = item.CreatedAt,                    
+                    createdAt = item.CreatedAt,
+                    package = PackageFiles.State(item.Archive),
+                    retainUntil = PackageFiles.RetainUntil(item.Archive, uploads.Retention),
                 }),
             });
         });
@@ -140,7 +161,24 @@ public static class OpsEndpoints
                 return Results.StatusCode(StatusCodes.Status403Forbidden);
             }
 
-            return Results.Json((await service.UsersAsync(ct)).Select(user => new { id = user.Id, email = user.Email, admin = user.Admin }));
+            return Results.Json((await service.UsersAsync(ct)).Select(UserJson));
+        });
+        app.MapGet("/api/me", async (HttpContext http, CancellationToken ct) =>
+        {
+            var email = Actor(http);
+            var users = await service.UsersAsync(ct);
+            var me = users.FirstOrDefault(user => user.Email.Equals(email, StringComparison.OrdinalIgnoreCase));
+            if (me is null || me.Disabled)
+            {
+                return Results.Unauthorized();
+            }
+
+            return Results.Json(UserJson(me));
+        });
+        app.MapPut("/api/me", async (PreferenceBody body, HttpContext http, CancellationToken ct) =>
+        {
+            var saved = await service.SetPreferencesAsync(Actor(http), body.Language, body.TimeZone, ct);
+            return Mutation(saved);
         });
         app.MapPost("/api/users", async (UserBody body, HttpContext http, CancellationToken ct) =>
         {
@@ -149,10 +187,42 @@ public static class OpsEndpoints
                 return Results.StatusCode(StatusCodes.Status403Forbidden);
             }
 
-            var result = await service.CreateUserAsync(body.Email ?? "", body.Password ?? "", body.Admin, ct);
+            var result = await service.CreateUserAsync(body.Email ?? "", body.Password ?? "", body.Admin, Actor(http), ct);
             return result.Ok
                 ? Results.Ok()
-                : Results.Json(new { message = result.Error }, statusCode: StatusCodes.Status400BadRequest);
+                : Results.Json(new { code = result.Code, message = result.Error }, statusCode: StatusCodes.Status400BadRequest);
+        });
+        app.MapPost("/api/users/{id:long}/password", async (long id, PasswordBody body, HttpContext http, CancellationToken ct) =>
+        {
+            var users = await service.UsersAsync(ct);
+            var mine = users.FirstOrDefault(user => user.Id == id);
+            var self = mine is not null && mine.Email.Equals(Actor(http), StringComparison.OrdinalIgnoreCase);
+            if (!IsAdmin(http) && !self)
+            {
+                return Results.StatusCode(StatusCodes.Status403Forbidden);
+            }
+
+            return Mutation(await service.SetPasswordAsync(id, body.Password ?? "", Actor(http), ct));
+        });
+        app.MapPost("/api/users/{id:long}", async (long id, UserChangeBody body, HttpContext http, CancellationToken ct) =>
+        {
+            if (!IsAdmin(http))
+            {
+                return Results.StatusCode(StatusCodes.Status403Forbidden);
+            }
+
+            var kind = body.Admin is not null ? "admin" : "disabled";
+            var value = body.Admin ?? body.Disabled ?? false;
+            return Mutation(await service.UpdateUserAsync(id, kind, value, Actor(http), ct));
+        });
+        app.MapDelete("/api/users/{id:long}", async (long id, HttpContext http, CancellationToken ct) =>
+        {
+            if (!IsAdmin(http))
+            {
+                return Results.StatusCode(StatusCodes.Status403Forbidden);
+            }
+
+            return Mutation(await service.DeleteUserAsync(id, Actor(http), ct));
         });
 
         foreach (var action in new[] { "start", "stop", "restart" })
@@ -378,6 +448,105 @@ public static class OpsEndpoints
                 ? Problem(read.Error)
                 : Results.Json(StatusMapper.Document(read.Snapshot, read.Stale, read.Error), StatusMapper.Json);
         });
+        app.MapGet("/api/deployments/{id:long}/package", async (long id, CancellationToken ct) =>
+        {
+            var row = await service.FindDeploymentAsync(id, ct);
+            return row is null ? Results.NotFound() : PackageFiles.Download(row);
+        });
+        app.MapGet("/api/keepalive", async (CancellationToken ct) => Results.Json(await service.KeepaliveAsync(ct)));
+        app.MapPost("/api/keepalive/enabled", async (ToggleBody body, HttpContext http, CancellationToken ct) =>
+        {
+            if (!IsAdmin(http))
+            {
+                return Results.StatusCode(StatusCodes.Status403Forbidden);
+            }
+
+            await service.KeepaliveSetEnabledAsync(body.Enabled, ct);
+            return Results.Ok();
+        });
+        app.MapPut("/api/keepalive/paths", async (PathBody body, HttpContext http, CancellationToken ct) =>
+        {
+            if (!IsAdmin(http))
+            {
+                return Results.StatusCode(StatusCodes.Status403Forbidden);
+            }
+
+            var code = await service.KeepaliveSetPathsAsync(body.Paths ?? [], ct);
+            return code is null ? Results.Ok() : Results.Json(new { code, message = Copy.Zh(code) }, statusCode: StatusCodes.Status400BadRequest);
+        });
+        app.MapPost("/api/keepalive/interval", async (IntervalBody body, HttpContext http, CancellationToken ct) =>
+        {
+            if (!IsAdmin(http))
+            {
+                return Results.StatusCode(StatusCodes.Status403Forbidden);
+            }
+
+            var code = await service.KeepaliveSetIntervalAsync(body.SiteId, body.AppPath ?? "/", body.Seconds, ct);
+            return code is null ? Results.Ok() : Results.Json(new { code, message = Copy.Zh(code) }, statusCode: StatusCodes.Status400BadRequest);
+        });
+        app.MapPost("/api/keepalive/probe", async (KeepaliveTargetBody body, HttpContext http, CancellationToken ct) =>
+        {
+            if (!IsAdmin(http))
+            {
+                return Results.StatusCode(StatusCodes.Status403Forbidden);
+            }
+
+            await service.KeepaliveProbeAsync(body.SiteId, body.AppPath ?? "/", ct);
+            return Results.Ok();
+        });
+        app.MapPost("/api/keepalive/reidentify", async (KeepaliveTargetBody body, HttpContext http, CancellationToken ct) =>
+        {
+            if (!IsAdmin(http))
+            {
+                return Results.StatusCode(StatusCodes.Status403Forbidden);
+            }
+
+            await service.KeepaliveReidentifyAsync(body.SiteId, body.AppPath ?? "/", ct);
+            return Results.Ok();
+        });
+        app.MapGet("/api/languages", (LanguageStore languages) => Results.Json(languages.Installed()));
+        app.MapGet("/api/languages/template", (LanguageStore languages) =>
+        {
+            var english = languages.English();
+            var chinese = ReadFlat(languages.Read("zh"));
+            var strings = english.ToDictionary(
+                item => item.Key,
+                item => new { zh = chinese.GetValueOrDefault(item.Key), en = item.Value, text = "" },
+                StringComparer.Ordinal);
+            return Results.Json(new { code = "", name = "", strings });
+        });
+        app.MapGet("/api/languages/{code}", (string code, LanguageStore languages) =>
+        {
+            var text = languages.Read(code);
+            return text is null ? Results.NotFound() : Results.Text(text, "application/json; charset=utf-8");
+        });
+        app.MapPost("/api/languages", async (HttpContext http, LanguageStore languages, CancellationToken ct) =>
+        {
+            if (!IsAdmin(http))
+            {
+                return Results.StatusCode(StatusCodes.Status403Forbidden);
+            }
+
+            using var reader = new StreamReader(http.Request.Body);
+            var json = await reader.ReadToEndAsync(ct);
+            if (!LanguagePack.TryRead(json, languages.English(), out var document, out var error) || document is null)
+            {
+                var code = error ?? "language.file";
+                return Results.Json(new { code, message = Copy.Zh(code) }, statusCode: StatusCodes.Status400BadRequest);
+            }
+
+            languages.Save(document);
+            return Results.Json(new { code = document.Code, name = document.Name, missing = document.Missing });
+        });
+        app.MapDelete("/api/languages/{code}", (string code, HttpContext http, LanguageStore languages) =>
+        {
+            if (!IsAdmin(http))
+            {
+                return Results.StatusCode(StatusCodes.Status403Forbidden);
+            }
+
+            return languages.Delete(code) ? Results.Ok() : Results.NotFound();
+        });
         return app;
     }
 
@@ -421,7 +590,38 @@ public static class OpsEndpoints
             ? Results.Json(new { id = saved.Id })
             : Results.Json(new { message = saved.Error }, statusCode: StatusCodes.Status400BadRequest);
 
+
     private static bool IsAdmin(HttpContext http) => http.User.IsInRole("admin");
+
+    private static IResult Mutation(UserMutation saved) =>
+        saved.Ok ? Results.Ok() : Results.Json(new { code = saved.Code, message = Copy.Zh(saved.Code) }, statusCode: StatusCodes.Status400BadRequest);
+
+    private static object UserJson(UserRow user) => new
+    {
+        id = user.Id,
+        email = user.Email,
+        admin = user.Admin,
+        builtIn = user.BuiltIn,
+        disabled = user.Disabled,
+        createdBy = user.CreatedBy,
+        createdAt = user.CreatedAt,
+        modifiedBy = user.ModifiedBy,
+        modifiedAt = user.ModifiedAt,
+        language = user.Language,
+        timeZone = user.TimeZone,
+    };
+
+    private static Dictionary<string, string> ReadFlat(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return new Dictionary<string, string>();
+        }
+
+        using var document = JsonDocument.Parse(json);
+        var strings = document.RootElement.TryGetProperty("strings", out var node) ? node : document.RootElement;
+        return strings.EnumerateObject().ToDictionary(item => item.Name, item => item.Value.GetString() ?? "", StringComparer.Ordinal);
+    }
 
     private static string Actor(HttpContext http) => http.User.Identity?.Name ?? "";
 

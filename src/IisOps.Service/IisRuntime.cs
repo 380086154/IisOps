@@ -20,7 +20,8 @@ public sealed class IisRuntime : IDisposable
     private readonly object _pulseGate = new();
     private readonly object _pathGate = new();
     private readonly CancellationTokenSource _stop = new();
-    private readonly Task _collector;
+    private readonly object _life = new();
+    private Task? _collector;
     private TaskCompletionSource _pulse = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private StatusState _status = StatusState.Empty;
     private PathState _pathState = PathState.Empty;
@@ -41,7 +42,22 @@ public sealed class IisRuntime : IDisposable
         _siteLifetime = siteLifetime;
         _paths = new CachedDeployPaths(database, siteLifetime);
         _sites = new IisSiteOperations(log, _paths, database);
-        _collector = Task.Run(() => LoopAsync(_stop.Token));
+    }
+
+    /// <summary>
+    /// 开始采集。必须等服务已经向系统报告运行后再调用，否则读取 IIS 会卡在启动握手里。
+    /// </summary>
+    public void Start()
+    {
+        lock (_life)
+        {
+            if (_disposed || _collector is not null)
+            {
+                return;
+            }
+
+            _collector = Task.Run(() => LoopAsync(_stop.Token));
+        }
     }
 
     public FileLog Log { get; }
@@ -55,6 +71,13 @@ public sealed class IisRuntime : IDisposable
     public IisSiteOperations Sites => _sites;
 
     public TimeSpan SnapshotInterval => _snapshotInterval;
+
+    /// <summary>已经发布的快照。不等待下一次采集，也不读取 IIS。</summary>
+    public SnapshotResult Published()
+    {
+        var state = Volatile.Read(ref _status);
+        return new SnapshotResult(state.Snapshot, state.Snapshot is null || state.Stale, state.Error);
+    }
 
     /// <summary>force 和 maxAge 保留给旧调用方，不再据此触发采集。</summary>
     public async Task<SnapshotResult> SnapshotAsync(bool force, TimeSpan? maxAge, CancellationToken cancellationToken)
@@ -270,12 +293,18 @@ public sealed class IisRuntime : IDisposable
 
     public void Dispose()
     {
-        if (_disposed)
+        Task? collector;
+        lock (_life)
         {
-            return;
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
+            collector = _collector;
         }
 
-        _disposed = true;
         _stop.Cancel();
         lock (_pulseGate)
         {
@@ -286,7 +315,7 @@ public sealed class IisRuntime : IDisposable
         Pulse();
         try
         {
-            _collector.Wait(TimeSpan.FromSeconds(2));
+            collector?.Wait(TimeSpan.FromSeconds(2));
         }
         catch (AggregateException)
         {

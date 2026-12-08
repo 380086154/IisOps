@@ -8,10 +8,12 @@ namespace IisOps.Service;
 public sealed class IisHub : Hub
 {
     private readonly IisRuntime _runtime;
+    private readonly KeepaliveLoop _keepalive;
 
-    public IisHub(IisRuntime runtime)
+    public IisHub(IisRuntime runtime, KeepaliveLoop keepalive)
     {
         _runtime = runtime;
+        _keepalive = keepalive;
     }
 
     public ServiceInfo Hello() => _runtime.Info;
@@ -74,18 +76,60 @@ public sealed class IisHub : Hub
 
     public DeploymentPage Deployments(int skip, int take) => _runtime.Database.Page(skip, take);
 
+    public DeploymentRow? LatestDeployment(long siteId, string? siteName) => _runtime.Database.Latest(siteId, siteName);
+
     public string? Transcript(long id) => _runtime.Database.ReadTranscript(id);
 
-    public LoginResult Login(string email, string password) =>
-        _runtime.Database.TryLogin(email, password, out var admin) ? new LoginResult(true, admin) : new LoginResult(false, false);
+    public DeploymentRow? FindDeployment(long id) => _runtime.Database.Find(id)?.Row;
 
-    public IReadOnlyList<UserRow> Users() =>
-        _runtime.Database.Users().Select(user => new UserRow(user.Id, user.Email, user.IsAdmin)).ToArray();
+    public LoginResult Login(string email, string password) => _runtime.Database.Login(email, password);
 
-    public CreateUserResult CreateUser(string email, string password, bool admin) =>
-        _runtime.Database.TryCreateUser(email, password, admin, out var error)
-            ? new CreateUserResult(true, null)
-            : new CreateUserResult(false, error);
+    public IReadOnlyList<UserRow> Users() => _runtime.Database.ListUsers();
+
+    public CreateUserResult CreateUser(string email, string password, bool admin, string? actor)
+    {
+        var saved = _runtime.Database.CreateAccount(email, password, admin, actor);
+        return saved.Ok ? new CreateUserResult(true, null) : new CreateUserResult(false, Copy.Zh(saved.Code), saved.Code);
+    }
+
+    public UserMutation UpdateUser(long id, string? kind, bool value, string? actor)
+    {
+        var saved = kind switch
+        {
+            "admin" => _runtime.Database.SetRole(id, value, actor ?? ""),
+            "disabled" => _runtime.Database.SetDisabled(id, value, actor ?? ""),
+            _ => new UserMutation(false, "user.missing"),
+        };
+        return new UserMutation(saved.Ok, saved.Code);
+    }
+
+    public UserMutation DeleteUser(long id, string? actor)
+    {
+        var saved = _runtime.Database.RemoveUser(id, actor ?? "");
+        return new UserMutation(saved.Ok, saved.Code);
+    }
+
+    public UserMutation SetPassword(long id, string? password, string? actor)
+    {
+        var saved = _runtime.Database.SetPassword(id, password ?? "", actor ?? "");
+        return new UserMutation(saved.Ok, saved.Code);
+    }
+
+    public UserMutation SetPreferences(string? email, string? language, string? timeZone) =>
+        _runtime.Database.SetPreferences(email ?? "", language, timeZone);
+
+    public KeepaliveBoard KeepaliveBoard() => _keepalive.Board();
+
+    public void KeepaliveSetEnabled(bool enabled) => _keepalive.SetEnabled(enabled);
+
+    public string? KeepaliveSetPaths(string[] paths) => _keepalive.SetPaths(paths ?? []);
+
+    public string? KeepaliveSetInterval(long siteId, string appPath, int? seconds) =>
+        _keepalive.SetInterval(siteId, appPath ?? "/", seconds);
+
+    public void KeepaliveProbe(long siteId, string appPath) => _keepalive.ProbeNow(siteId, appPath ?? "/");
+
+    public void KeepaliveReidentify(long siteId, string appPath) => _keepalive.Reidentify(siteId, appPath ?? "/");
 
     private async Task RunDeployAsync(DeployRequest request, ChannelWriter<DeployEvent> writer, CancellationToken cancellationToken)
     {

@@ -4,7 +4,7 @@ using Microsoft.EntityFrameworkCore;
 
 namespace IisOps.Data;
 
-public sealed class OpsDatabase : IDeployPathStore, IDeploymentStore
+public sealed partial class OpsDatabase : IDeployPathStore, IDeploymentStore
 {
     private readonly string _file;
     private readonly string _logRoot;
@@ -211,7 +211,7 @@ public sealed class OpsDatabase : IDeployPathStore, IDeploymentStore
                     : null;
 
                 var id = existing?.Id ?? (note.Id > 0 ? note.Id : Snowflake.Next());
-                var now = DateTimeOffset.Now;
+                var now = DateTimeOffset.UtcNow;
 
                 var record = existing ?? new DeploymentRecord
                 {
@@ -268,6 +268,38 @@ public sealed class OpsDatabase : IDeployPathStore, IDeploymentStore
     }
 
     public IReadOnlyList<DeploymentRow> Recent(int take) => Page(0, take).Items;
+
+    public DeploymentRow? Latest(long siteId, string? siteName)
+    {
+        lock (_gate)
+        {
+            return Use(db =>
+            {
+                // 站点编号对得上就用编号。旧记录没有编号时，再按站点名称取最近一条。
+                DeploymentRecord? item = null;
+                if (siteId > 0)
+                {
+                    item = db.Deployments.AsNoTracking()
+                        .Where(row => row.SiteId == siteId)
+                        .OrderByDescending(row => row.Id)
+                        .FirstOrDefault();
+                }
+
+                if (item is null && !string.IsNullOrWhiteSpace(siteName))
+                {
+                    item = db.Deployments.AsNoTracking()
+                        .Where(row => row.SiteName == siteName)
+                        .OrderByDescending(row => row.Id)
+                        .FirstOrDefault();
+                }
+
+                return item is null ? null : ToRow(item);
+            });
+        }
+    }
+
+    private static DeploymentRow ToRow(DeploymentRecord item) =>
+        new(item.Id, item.Actor, item.SiteName, item.Target, item.Destination, item.Archive, item.Succeeded, item.FileCount, item.Seconds, item.CreatedAt, item.Terminal, item.SiteId);
 
     public DeploymentPage Page(int skip, int take)
     {
@@ -345,61 +377,7 @@ public sealed class OpsDatabase : IDeployPathStore, IDeploymentStore
         File.AppendAllText(full, separator + body + Environment.NewLine);
     }
 
-    public bool TryLogin(string email, string password, out bool admin)
-    {
-        lock (_gate)
-        {
-            var row = Use(db => db.Users.FirstOrDefault(user => user.Email == email.Trim()));
-            admin = row?.IsAdmin == true;
-            return row is not null && PasswordHasher.Verify(password, row.PasswordHash);
-        }
-    }
-
-    public IReadOnlyList<(long Id, string Email, bool IsAdmin)> Users()
-    {
-        lock (_gate)
-        {
-            return Use(db => db.Users.OrderBy(user => user.Email).Select(user => new ValueTuple<long, string, bool>(user.Id, user.Email, user.IsAdmin)).ToArray());
-        }
-    }
-
-    public bool TryCreateUser(string email, string password, bool admin, out string error)
-    {
-        error = "";
-        var address = email.Trim();
-        if (address.Length == 0 || !address.Contains('@') || password.Length < 8)
-        {
-            error = "邮箱需要包含 @，密码至少 8 位。";
-            return false;
-        }
-
-        var failure = "";
-        var created = false;
-        lock (_gate)
-        {
-            created = Use(db =>
-            {
-                if (db.Users.Any(user => user.Email == address))
-                {
-                    failure = "这个邮箱已经有帐号。";
-                    return false;
-                }
-
-                db.Users.Add(new UserAccount
-                {
-                    Email = address,
-                    PasswordHash = PasswordHasher.Hash(password),
-                    IsAdmin = admin,
-                    CreatedAt = DateTimeOffset.Now,
-                });
-                db.SaveChanges();
-                return true;
-            });
-        }
-
-        error = failure;
-        return created;
-    }
+    public LoginResult Login(string email, string password) => LoginAccount(email, password);
 
     public bool IsAdmin(string email)
     {
@@ -425,6 +403,14 @@ public sealed class OpsDatabase : IDeployPathStore, IDeploymentStore
                 try
                 {
                     EnsureColumn(connection, db, typeof(DeploymentRecord), "Terminal", "TEXT");
+                    EnsureColumn(connection, db, typeof(UserAccount), "IsBuiltIn", "INTEGER NOT NULL DEFAULT 0");
+                    EnsureColumn(connection, db, typeof(UserAccount), "IsDisabled", "INTEGER NOT NULL DEFAULT 0");
+                    EnsureColumn(connection, db, typeof(UserAccount), "CreatedBy", "TEXT");
+                    EnsureColumn(connection, db, typeof(UserAccount), "ModifiedBy", "TEXT");
+                    EnsureColumn(connection, db, typeof(UserAccount), "ModifiedAt", "TEXT");
+                    EnsureColumn(connection, db, typeof(UserAccount), "Language", "TEXT");
+                    EnsureColumn(connection, db, typeof(UserAccount), "TimeZone", "TEXT");
+                    EnsureKeepalive(connection, db);
                 }
                 finally
                 {
@@ -436,6 +422,8 @@ public sealed class OpsDatabase : IDeployPathStore, IDeploymentStore
 
                 return 0;
             });
+            SeedKeepalive();
+            MarkBuiltIn();
         }
     }
 
@@ -487,7 +475,8 @@ public sealed class OpsDatabase : IDeployPathStore, IDeploymentStore
                     Email = email.Trim(),
                     PasswordHash = PasswordHasher.Hash(password),
                     IsAdmin = true,
-                    CreatedAt = DateTimeOffset.Now,
+                    IsBuiltIn = true,
+                    CreatedAt = DateTimeOffset.UtcNow,
                 });
                 db.SaveChanges();
                 if (generated)

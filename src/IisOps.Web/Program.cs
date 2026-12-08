@@ -49,15 +49,18 @@ var uploads = new UploadStore(
     string.IsNullOrWhiteSpace(storage) ? AppPaths.DeployFilesDirectory : storage,
     Number(builder.Configuration["Upload:ChunkBytes"], 1024 * 1024),
     Number(builder.Configuration["Upload:MaxBytes"], 4L * 1024 * 1024 * 1024),
-    TimeSpan.FromDays(Number(builder.Configuration["Upload:RetentionDays"], 3)),
+    TimeSpan.FromDays(Math.Max(14, Number(builder.Configuration["Upload:RetentionDays"], 14))),
     log);
 log.Write("Information", "Upload", $"存储目录 {uploads.Root} 切片字节={uploads.ChunkBytes.ToString(CultureInfo.InvariantCulture)}");
 var client = new ServiceClient(serviceUrl, serviceKey, log);
 builder.Services.AddSingleton(uploads);
+builder.Services.AddSingleton(new LanguageStore(
+    Path.Combine(AppPaths.DataDirectory, "languages"),
+    Path.Combine(builder.Environment.WebRootPath, "locales")));
 builder.Services.AddHostedService<UploadSweeper>();
 
 var app = builder.Build();
-var startedAt = DateTimeOffset.Now;
+var startedAt = DateTimeOffset.UtcNow;
 
 app.UseAuthentication();
 app.UseAuthorization();
@@ -74,7 +77,8 @@ app.Use(async (context, next) =>
     var open = path.EqualsAnyIgnoreCase("/login", "/api/login")
         || path.StartsWith("/login.", StringComparison.OrdinalIgnoreCase)
         || path.EndsWith(".css", StringComparison.OrdinalIgnoreCase)
-        || path.EndsWith(".js", StringComparison.OrdinalIgnoreCase);
+        || path.EndsWith(".js", StringComparison.OrdinalIgnoreCase)
+        || path.StartsWith("/locales/", StringComparison.OrdinalIgnoreCase);
     if (!open && context.User.Identity?.IsAuthenticated != true)
     {
         if (path.StartsWith("/api", StringComparison.OrdinalIgnoreCase))

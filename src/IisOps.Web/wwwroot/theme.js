@@ -14,7 +14,8 @@
   function paint(light) {
     document.documentElement.classList.toggle("light", light);
     document.querySelectorAll("[data-theme]").forEach((button) => {
-      button.textContent = light ? "深色" : "浅色";
+      const label = window.Iis ? Iis.t(light ? "theme.dark" : "theme.light") : (light ? "深色" : "浅色");
+      button.textContent = label;
     });
   }
 

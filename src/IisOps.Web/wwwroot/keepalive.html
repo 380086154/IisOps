@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title data-i18n="page.keepalive">保活 · IIS Ops</title>
+  <link rel="stylesheet" href="/app.css" />
+  <script src="/theme.js"></script>
+</head>
+<body>
+  <header class="top">
+    <a class="mark" href="/">IIS Ops</a>
+    <nav class="nav">
+      <a href="/" data-i18n="nav.sites">站点</a>
+      <a href="/deployments.html" data-i18n="nav.deployments">部署记录</a>
+      <a href="/keepalive.html" aria-current="page" data-i18n="nav.keepalive">保活</a>
+      <a href="/users.html" data-i18n="nav.users">用户</a>
+    </nav>
+    <div class="tools"><span id="shell-tools"></span></div>
+  </header>
+  <main class="page">
+    <div class="page-head">
+      <input id="search" class="search" type="search" data-i18n-placeholder="keepalive.search" placeholder="搜索站点" />
+      <div class="head-actions">
+        <label class="check">
+          <span id="dot" class="dot"></span>
+          <strong id="state"></strong>
+          <input id="enabled" type="checkbox" />
+        </label>
+        <button id="paths-open" type="button" data-i18n="keepalive.paths">健康检查路径</button>
+      </div>
+    </div>
+    <p id="empty" class="muted" hidden></p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th data-i18n="col.name">站点名称</th>
+            <th data-i18n="keepalive.address">地址</th>
+            <th data-i18n="keepalive.interval">间隔</th>
+            <th data-i18n="keepalive.last">最近一次</th>
+            <th data-i18n="keepalive.next">下一发</th>
+            <th data-i18n="col.ops">操作</th>
+          </tr>
+        </thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+  </main>
+  <div id="paths-dialog" class="modal" hidden>
+    <div class="dialog" role="dialog" aria-modal="true">
+      <header>
+        <strong data-i18n="keepalive.paths">健康检查路径</strong>
+        <button id="paths-close" type="button" data-i18n="common.close">关闭</button>
+      </header>
+      <div class="body">
+        <div id="paths" class="paths"></div>
+      </div>
+    </div>
+  </div>
+  <script src="/shell.js"></script>
+  <script src="/keepalive.js"></script>
+</body>
+</html>

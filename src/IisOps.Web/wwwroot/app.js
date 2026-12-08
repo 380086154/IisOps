@@ -17,6 +17,9 @@ const state = {
   busy: false,
   deploying: false,
   menuOpen: false,
+  clockMs: null,
+  stale: false,
+  errorText: "",
 };
 
 const deploy = {
@@ -29,7 +32,6 @@ const deploy = {
 };
 
 const rows = document.querySelector("#rows");
-const banner = document.querySelector("#banner");
 const meta = document.querySelector("#meta");
 const counts = document.querySelector("#counts");
 const columns = ["name", "id", "status", "uptime", "appPool", "pid", "ports", "startedAt", "memory"];
@@ -49,6 +51,22 @@ document.querySelectorAll("th[data-sort]").forEach((header) => {
   });
 });
 document.addEventListener("visibilitychange", schedule);
+document.addEventListener("iis-lang", () => {
+  paintMeta();
+  if (!state.ready) return;
+  renderCounts();
+  render();
+  if (!document.querySelector("#deploy-dialog").hidden) {
+    renderTargets();
+    showFiles();
+  }
+});
+
+function formatStarted(value) {
+  if (!value || value === "—") return "—";
+  return String(value).split(", ").map((part) => formatTime(part.trim())).join(", ");
+}
+
 document.addEventListener("click", (event) => {
   if (event.target.closest(".split")) return;
   closeMenus(true);
@@ -68,10 +86,16 @@ document.addEventListener("keydown", (event) => {
     viewer.hidden = true;
     return;
   }
+  const drawer = document.querySelector("#log-drawer");
+  if (drawer && !drawer.hidden) {
+    drawer.hidden = true;
+    return;
+  }
   const dialog = document.querySelector("#deploy-dialog");
   if (!dialog.hidden && !state.deploying) dialog.hidden = true;
 });
 document.querySelector("#viewer-close").addEventListener("click", () => { document.querySelector("#viewer").hidden = true; });
+document.querySelector("#log-drawer-close").addEventListener("click", () => { document.querySelector("#log-drawer").hidden = true; });
 document.querySelector("#pending-close").addEventListener("click", () => { document.querySelector("#pending").hidden = true; });
 document.querySelector("#deploy-close").addEventListener("click", closeDeploy);
 document.querySelector("#deploy-cancel").addEventListener("click", closeDeploy);
@@ -91,7 +115,8 @@ document.querySelector("#drop-zone").addEventListener("drop", async (event) => {
   const dropped = await filesFromDrop(event.dataTransfer);
   addFiles(dropped.files, dropped.fromFolder);
 });
-document.querySelector("#logout").addEventListener("click", async (event) => {
+document.addEventListener("click", async (event) => {
+  if (event.target?.id !== "logout") return;
   event.preventDefault();
   await api("/api/logout", { method: "POST" });
   location.href = "/login";
@@ -115,8 +140,8 @@ async function load(full) {
     const complete = full || !state.ready;
     const response = await api(complete ? "/api/status?full=true" : `/api/status?since=${state.revision}`);
     const body = await response.json();
-    if (!response.ok) {
-      fail(body.message || body.code || "采集失败");
+      if (!response.ok) {
+      fail(body.message || body.code || t("sites.collectFailed"));
       return;
     }
 
@@ -139,9 +164,15 @@ async function load(full) {
     }
     state.serverName = body.serverName || state.serverName;
     state.collectedAt = body.collectedAt || state.collectedAt;
+    state.stale = !!body.stale;
     const error = body.stale && body.error ? body.error.message : "";
-    if (error && !state.busy) banner.textContent = error;
-    meta.textContent = `${state.serverName} · ${formatTime(state.collectedAt)}${body.stale ? " · 沿用上一份" : ""}`;
+    state.errorText = error && !state.busy ? error : "";
+    if (window.Iis && body.serverNow) Iis.noteServer(body.serverNow);
+    if (body.serverNow) {
+      const parsed = new Date(body.serverNow).getTime();
+      if (!Number.isNaN(parsed)) state.clockMs = parsed;
+    }
+    paintMeta();
     if (body.full || sites.length || pathsChanged) {
       renderCounts();
       render();
@@ -168,8 +199,24 @@ function mergeSites(changes) {
 function fail(message) {
   state.failures += 1;
   if (state.busy) return;
-  banner.textContent = state.failures > 1 ? `Disconnected。${message}` : message;
-  if (!state.collectedAt) meta.textContent = "没有可显示的快照";
+  state.errorText = state.failures > 1 ? t("sites.disconnected", { message }) : message;
+  if (!state.collectedAt && state.clockMs == null) meta.textContent = state.errorText || t("sites.noSnapshot");
+  else paintMeta();
+}
+
+function paintMeta() {
+  if (selectionInside(meta)) return;
+  const time = state.clockMs != null ? formatTime(new Date(state.clockMs).toISOString()) : formatTime(state.collectedAt);
+  const extra = [state.stale ? t("sites.stale") : "", state.errorText || ""].filter(Boolean).join(" · ");
+  const head = [state.serverName, time].filter((part) => part && part !== "—").join(" · ");
+  const next = head ? (extra ? `${head} · ${extra}` : head) : (state.errorText || t("sites.noSnapshot"));
+  if (meta.textContent !== next) meta.textContent = next;
+}
+
+function tickClock() {
+  if (state.clockMs == null) return;
+  state.clockMs += 500;
+  paintMeta();
 }
 
 function renderCounts() {
@@ -178,7 +225,7 @@ function renderCounts() {
     const value = name === "Sites" ? state.sites.length : state.sites.filter((site) => site.status === name).length;
     const node = document.createElement("button");
     node.type = "button";
-    node.textContent = `${name} ${value}`;
+    node.textContent = `${t("count." + name)} ${value}`;
     if (name !== "Sites") node.classList.add(name);
     const picked = name === "Sites" ? state.statuses.size === 0 : state.statuses.has(name);
     if (picked) node.classList.add("picked");
@@ -228,8 +275,10 @@ function render() {
     }
     const cells = columns.map((key) => {
       const cell = document.createElement("td");
-      cell.textContent = site[key] ?? "—";
+      cell.dataset.field = key;
+      cell.textContent = key === "startedAt" ? formatStarted(site[key]) : key === "uptime" ? liveUptime(site) : key === "status" ? t("count." + site.status, {}) || site.status : (site[key] ?? "—");
       if (key === "status") cell.className = site.status;
+      if (key === "startedAt" && site[key] && window.Iis) cell.title = formatStarted(site[key]);
       return cell;
     });
     const ops = document.createElement("td");
@@ -261,10 +310,11 @@ function render() {
 
 function restartControl(site) {
   const stopped = site.status === "Stopped";
-  return splitButton("Restart", () => act(site, "restart"), [
-    { label: "Start", disabled: !stopped, action: () => act(site, "start") },
-    { label: "Stop", disabled: stopped, action: () => act(site, "stop") },
-    { label: "Details", action: () => showInspect(site) },
+  return splitButton(t("act.restart"), () => act(site, "restart"), [
+    { label: t("act.start"), disabled: !stopped, action: () => act(site, "start") },
+    { label: t("act.stop"), disabled: stopped, action: () => act(site, "stop") },
+    { label: t("act.logs"), action: () => showLatestLog(site) },
+    { label: t("act.details"), action: () => showInspect(site) },
   ]);
 }
 
@@ -348,14 +398,14 @@ function splitButton(label, action, items) {
 }
 
 function detailText(site) {
-  const apps = (site.applications || []).map((app) => `${app.path} ${app.poolName} ${app.status}`).join("\n");
-  const bindings = site.bindings ? site.bindings.map((binding) => `${binding.protocol} ${binding.information}`).join("\n") : "绑定未读";
-  const workers = (site.workers || []).map((worker) => `PID ${worker.processId} ${worker.uptime} ${worker.memory} 私有 ${worker.privateMemory}`).join("\n");
+  const apps = (site.applications || []).map((app) => `${app.path} ${app.poolName} ${t("count." + app.status) || app.status}`).join("\n");
+  const bindings = site.bindings ? site.bindings.map((binding) => `${binding.protocol} ${binding.information}`).join("\n") : t("deploy.bindingsUnread");
+  const workers = (site.workers || []).map((worker) => `PID ${worker.processId} ${worker.uptime} ${worker.memory} ${t("deploy.private")} ${worker.privateMemory}`).join("\n");
   const matches = state.paths.filter((item) => item.siteId === site.id).sort((left, right) => left.sort - right.sort);
   const paths = matches.length === 0
-    ? "未设置"
-    : matches.map((target) => `${displayName(target.name)} ${target.path || "未设置"}${target.restart ? " 部署后重启" : ""}`).join("\n");
-  return `应用程序\n${apps || "—"}\n\n绑定\n${bindings}\n\n进程\n${workers || "—"}\n\n部署路径\n${paths}`;
+    ? t("deploy.unset")
+    : matches.map((target) => `${displayName(target.name)} ${target.path || t("deploy.unset")}${target.restart ? " " + t("deploy.restartAfter") : ""}`).join("\n");
+  return `${t("deploy.apps")}\n${apps || "—"}\n\n${t("deploy.bindings")}\n${bindings}\n\n${t("deploy.workers")}\n${workers || "—"}\n\n${t("deploy.paths")}\n${paths}`;
 }
 
 function applyPaths(payload) {
@@ -399,10 +449,13 @@ function displayName(name) {
   return (text.slice(0, at) + text.slice(at + 1)).replaceAll("__", "_").trim() || text;
 }
 
+function t(key, vars) {
+  return window.Iis ? Iis.t(key, vars) : key;
+}
+
 function formatTime(value) {
   if (!value) return "—";
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
+  return window.Iis ? Iis.formatAbsolute(value) : value;
 }
 
 function hitsText(cell, event) {
@@ -427,20 +480,19 @@ async function runGuarded(site, label, work, interrupt) {
   state.busy = true;
   schedule();
   showPending(self
-    ? `正在${label}本站点。页面会短暂打不开，完成后会自动恢复。请不要刷新。`
-    : `正在${label} ${site.name}，请稍候。`);
+    ? t("sites.selfPending", { label })
+    : t("sites.pending", { label, site: site.name }));
   try {
     return await work();
   } catch (error) {
     if (!self || !isDisconnect(error)) throw error;
-    showPending("本站点暂时无法访问。正在等待它恢复，请不要刷新页面。", true);
+    showPending(t("sites.selfWait"), true);
     const row = await waitForRecord(site.name, marker);
-    if (!row) throw new Error("等了三分钟，站点还没有恢复，也没有新的部署记录。");
+    if (!row) throw new Error(t("sites.waitTimeout"));
     const log = await api(`/api/deployments/${row.id}/log`);
-    return { text: log.ok ? await log.text() : `${row.target} ${row.succeeded ? "成功" : "失败"}` };
+    return { text: log.ok ? await log.text() : `${row.target} ${row.succeeded ? t("deployments.ok") : t("deployments.fail")}` };
   } finally {
     state.busy = false;
-    hidePending();
     schedule();
     load(true);
   }
@@ -459,10 +511,6 @@ function showPending(text, keepLog) {
   }
   document.querySelector("#pending-footer").hidden = true;
   document.querySelector("#pending").hidden = false;
-}
-
-function hidePending() {
-  document.querySelector("#pending").hidden = true;
 }
 
 function showActionResult(title, text) {
@@ -535,25 +583,41 @@ async function waitForRecord(siteName, marker) {
 }
 
 async function act(site, action) {
-  const labels = { restart: "Restart", start: "Start", stop: "Stop" };
-  if (action === "restart" && !await confirmBox(`确认重启 ${site.name}？`)) return;
+  const labels = { restart: t("act.restart"), start: t("act.start"), stop: t("act.stop") };
+  if (action === "restart" && !await confirmBox(t("act.confirmRestart", { site: site.name }))) return;
   try {
-    const outcome = await runGuarded(site, labels[action] || "操作", async () => {
+    const outcome = await runGuarded(site, labels[action] || t("col.ops"), async () => {
       const response = await api(`/api/sites/${encodeURIComponent(site.name)}/${action}`, { method: "POST" });
       const payload = await response.json().catch(() => ({}));
       if (!response.ok && !payload.lines) throw new Error(payload.message || response.statusText);
       return { text: (payload.lines || [payload.message || response.statusText]).join("\n") };
     }, action === "restart" || action === "stop");
-    showActionResult(`${labels[action] || "操作"} ${site.name}`, outcome.text);
+    showActionResult(`${labels[action] || t("col.ops")} ${site.name}`, outcome.text);
   } catch (error) {
-    showActionResult(`${labels[action] || "操作"} ${site.name}`, error.message);
+    showActionResult(`${labels[action] || t("col.ops")} ${site.name}`, error.message);
   }
 }
 
 async function showInspect(site) {
   const response = await api(`/api/sites/${encodeURIComponent(site.name)}/inspect`);
   const body = await response.json().catch(() => ({}));
-  openViewer("Details", (body.lines || [body.message || response.statusText]).join("\n"));
+  openViewer(t("act.details"), (body.lines || [body.message || response.statusText]).join("\n"));
+}
+
+async function showLatestLog(site) {
+  const drawer = document.querySelector("#log-drawer");
+  const pre = document.querySelector("#log-drawer-text");
+  drawer.hidden = false;
+  pre.textContent = "";
+  const found = await api(`/api/deployments/latest?siteId=${encodeURIComponent(site.id)}&site=${encodeURIComponent(site.name)}`);
+  if (!found.ok) {
+    pre.textContent = t("deployments.noLog");
+    return;
+  }
+  const item = await found.json().catch(() => ({}));
+  const text = await api(`/api/deployments/${item.id}/log`);
+  const archive = item.archive ? `\n\n${item.archive}` : "";
+  pre.textContent = (text.ok ? await text.text() : t("deployments.noLog")) + archive;
 }
 
 function openViewer(title, text) {
@@ -575,7 +639,9 @@ async function openDeploy(site, targetName) {
   deploy.lines = [];
   document.querySelector("#deploy-site").textContent = site.name;
   document.querySelector("#deploy-url").value = "";
-  document.querySelector("#deploy-log").textContent = "";
+  const hint = document.querySelector("#deploy-note");
+  hint.hidden = true;
+  hint.textContent = "";
   document.querySelector("#file-input").value = "";
   document.querySelector("#folder-input").value = "";
   showFiles();
@@ -600,14 +666,14 @@ function renderTargets() {
     name.addEventListener("change", () => saveTarget(index, { name: name.value.trim() }));
     const path = document.createElement("input");
     path.value = target.path || "";
-    path.placeholder = "服务器上的目录";
+    path.placeholder = t("deploy.serverPath");
     path.addEventListener("click", (event) => event.stopPropagation());
     path.addEventListener("change", () => saveTarget(index, { path: path.value.trim() }));
     const tools = document.createElement("div");
     tools.className = "target-tools";
     const links = document.createElement("span");
     links.className = "links";
-    links.append(mini("左移", () => moveTarget(index, -1)), mini("右移", () => moveTarget(index, 1)), mini("删除", () => removeTarget(index)));
+    links.append(mini(t("deploy.moveLeft"), () => moveTarget(index, -1)), mini(t("deploy.moveRight"), () => moveTarget(index, 1)), mini(t("deploy.delete"), () => removeTarget(index)));
     const restart = document.createElement("label");
     restart.className = "restart";
     const box = document.createElement("input");
@@ -615,7 +681,7 @@ function renderTargets() {
     box.checked = target.restart === true;
     box.addEventListener("click", (event) => event.stopPropagation());
     box.addEventListener("change", () => saveTarget(index, { restart: box.checked }));
-    restart.append(box, document.createTextNode(" 部署后重启"));
+    restart.append(box, document.createTextNode(" " + t("deploy.restartAfter")));
     restart.addEventListener("click", (event) => event.stopPropagation());
     tools.append(links, restart);
     card.append(name, path, tools);
@@ -678,7 +744,7 @@ async function moveTarget(index, delta) {
 
 async function removeTarget(index) {
   if (deploy.targets.length <= 1) {
-    note("至少保留一个部署项。");
+    note(t("deploy.keepOne"));
     return;
   }
   const target = deploy.targets[index];
@@ -742,18 +808,25 @@ async function refreshPaths() {
 }
 
 function takeInput(fileList, directory) {
-  addFiles([...fileList].map((file) => {
-    let path = file.webkitRelativePath || file.name;
-    if (directory && path.includes("/")) path = path.slice(path.indexOf("/") + 1);
-    return { file, path, fromFolder: directory };
-  }), directory);
+  addFiles([...fileList].map((file) => ({
+    file,
+    path: file.webkitRelativePath || file.name,
+    fromFolder: directory,
+  })), directory);
+}
+
+function safeUploadPath(path) {
+  if (!path || /[\\:]/.test(path)) return null;
+  const parts = path.split("/");
+  if (!parts.length || parts.some((part) => !part || part === "." || part === "..")) return null;
+  return parts.join("/");
 }
 
 function addFiles(incoming, fromFolder) {
   for (const item of incoming) {
-    const path = item.path;
-    if (deploy.files.some((existing) => existing.path === path)) continue;
-    deploy.files.push({ ...item, fromFolder: item.fromFolder || fromFolder });
+    const path = safeUploadPath(item.path);
+    if (!path || deploy.files.some((existing) => existing.path === path)) continue;
+    deploy.files.push({ ...item, path, fromFolder: item.fromFolder || fromFolder });
   }
   deploy.fromFolder = deploy.files.some((item) => item.fromFolder);
   showFiles();
@@ -764,11 +837,9 @@ async function filesFromDrop(dataTransfer) {
   if (!entries.length) {
     return { files: [...dataTransfer.files].map((file) => ({ file, path: file.name })), fromFolder: false };
   }
-  const many = entries.length > 1;
   const files = [];
   for (const entry of entries) {
-    const root = entry.isDirectory && !many ? "" : entry.name;
-    files.push(...await collectEntry(entry, root));
+    files.push(...await collectEntry(entry, entry.name));
   }
   return { files, fromFolder: entries.some((entry) => entry.isDirectory) };
 }
@@ -787,6 +858,7 @@ async function collectEntry(entry, relative) {
   }
   const files = [];
   for (const child of children) {
+    if (!child.name || child.name === "." || child.name === ".." || /[\\/:]/.test(child.name)) continue;
     const next = relative ? `${relative}/${child.name}` : child.name;
     files.push(...await collectEntry(child, next));
   }
@@ -806,7 +878,7 @@ function showFiles() {
     size.textContent = formatSize(item.file.size);
     const remove = document.createElement("a");
     remove.href = "#";
-    remove.textContent = "删除";
+    remove.textContent = t("deploy.remove");
     remove.addEventListener("click", (event) => {
       event.preventDefault();
       event.stopPropagation();
@@ -839,15 +911,17 @@ function note(line, replace) {
   if (replace && deploy.lines.length) deploy.lines[deploy.lines.length - 1] = line;
   else deploy.lines.push(line);
   const text = deploy.lines.join("\n");
-  const deployLog = document.querySelector("#deploy-log");
-  deployLog.textContent = text;
-  deployLog.scrollTop = deployLog.scrollHeight;
-  if (!document.querySelector("#pending").hidden) {
+  const pending = document.querySelector("#pending");
+  if (!pending.hidden) {
     const action = document.querySelector("#action-log");
     action.hidden = false;
     action.textContent = text;
     action.scrollTop = action.scrollHeight;
+    return;
   }
+  const hint = document.querySelector("#deploy-note");
+  hint.hidden = false;
+  hint.textContent = deploy.lines[deploy.lines.length - 1] || "";
 }
 
 async function confirmDeploy() {
@@ -857,23 +931,26 @@ async function confirmDeploy() {
   const url = document.querySelector("#deploy-url").value.trim();
   const hasFiles = deploy.files.length > 0;
   if (hasFiles === (url.length > 0)) {
-    note(hasFiles ? "文件和 URL 只能填一个。" : "请拖放文件，或填写 URL。", false);
+    deploy.lines = [];
+    note(hasFiles ? t("deploy.oneSource") : t("deploy.needSource"));
     return;
   }
   if (!target.path) {
-    note("还没有设置目录。", false);
+    deploy.lines = [];
+    note(t("deploy.needPath"));
     return;
   }
   const mode = url || archiveMode() ? "archive" : "files";
   if (mode === "files" && !target.restart && deploy.files.some((item) => item.path.toLowerCase().endsWith(".dll"))) {
     const other = deploy.targets.find((item) => item.restart && item.path && item.path !== target.path);
-    if (other && !await confirmBox("包含 dll，确认覆盖到这个目录？")) return;
+    if (other && !await confirmBox(t("deploy.dll"))) return;
   }
   state.deploying = true;
   document.querySelector("#deploy-go").disabled = true;
+  document.querySelector("#deploy-note").hidden = true;
   deploy.lines = [];
   try {
-    const outcome = await runGuarded(site, "部署", async () => {
+    const outcome = await runGuarded(site, t("deploy.go"), async () => {
       const body = { target: target.name };
       if (url) body.archive = url;
       else {
@@ -901,14 +978,16 @@ async function confirmDeploy() {
       await readLines(response, (item) => note(item.line, item.replace));
       return { text: deploy.lines.join("\n") };
     }, !!target.restart);
-    banner.textContent = outcome.text || deploy.lines.join("\n");
     state.deploying = false;
     document.querySelector("#deploy-go").disabled = false;
     document.querySelector("#deploy-dialog").hidden = true;
+    showActionResult(`${t("deploy.go")} ${site.name}`, outcome.text || deploy.lines.join("\n"));
   } catch (error) {
-    note(error.message, false);
     state.deploying = false;
     document.querySelector("#deploy-go").disabled = false;
+    const message = error.message || "";
+    const text = deploy.lines.join("\n");
+    showActionResult(`${t("deploy.go")} ${site.name}`, text.includes(message) ? text : [text, message].filter(Boolean).join("\n"));
   }
 }
 
@@ -920,8 +999,8 @@ async function upload(file, relative, batchId, show) {
   });
   const ticket = await created.json();
   if (!created.ok) throw new Error(ticket.message || created.statusText);
-  show(`正在上传 ${file.name}，共 ${ticket.chunks} 片。`, false);
-  show("已上传 0%", false);
+  show(t("deploy.uploading", { name: file.name, n: ticket.chunks }), false);
+  show(t("deploy.uploaded", { n: 0 }), false);
   for (let index = 0; index < ticket.chunks; index += 1) {
     const chunk = file.slice(index * ticket.chunkBytes, Math.min(file.size, (index + 1) * ticket.chunkBytes));
     let attempt = 0;
@@ -935,11 +1014,11 @@ async function upload(file, relative, batchId, show) {
       attempt += 1;
       if (attempt >= 3) {
         const payload = response ? await response.json().catch(() => ({})) : {};
-        throw new Error(payload.message || `第 ${index + 1} 片上传失败。`);
+        throw new Error(payload.message || t("deploy.chunkFail", { n: index + 1 }));
       }
       await delay(1000 * attempt);
     }
-    show(`已上传 ${Math.floor(((index + 1) * 100) / ticket.chunks)}%`, true);
+    show(t("deploy.uploaded", { n: Math.floor(((index + 1) * 100) / ticket.chunks) }), true);
   }
   const done = await api(`/api/uploads/${ticket.id}/complete`, { method: "POST" });
   if (!done.ok) {
@@ -971,5 +1050,53 @@ function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function selectionInside(root) {
+  const sel = window.getSelection();
+  if (!sel || sel.isCollapsed || !sel.anchorNode || !root) return false;
+  const node = sel.anchorNode.nodeType === 1 ? sel.anchorNode : sel.anchorNode.parentNode;
+  return !!(node && root.contains(node));
+}
+
+function formatElapsed(ms) {
+  const totalSeconds = Math.max(0, Math.floor(ms / 1000));
+  const days = Math.floor(totalSeconds / 86400);
+  const hours = Math.floor((totalSeconds % 86400) / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  const unit = (value, suffix) => (value ? `${value}${suffix}` : "");
+  let parts;
+  if (days >= 1) parts = [unit(days, "d"), unit(hours, "h"), unit(minutes, "m")];
+  else if (totalSeconds >= 3600) parts = [unit(Math.floor(totalSeconds / 3600), "h"), unit(minutes, "m")];
+  else if (totalSeconds >= 60) parts = [unit(Math.floor(totalSeconds / 60), "m"), unit(seconds, "s")];
+  else parts = [`${totalSeconds}s`];
+  return parts.filter(Boolean).join(" ") || "0s";
+}
+
+function liveUptime(site) {
+  if (site.status !== "Running") return site.uptime || "—";
+  const starts = String(site.startedAt || "").split(", ").map((part) => part.trim()).filter(Boolean);
+  if (!starts.length || starts.every((part) => part === "—")) return site.uptime || "—";
+  const nowMs = window.Iis ? Iis.now() : Date.now();
+  return starts.map((part) => {
+    if (part === "—") return "—";
+    const parsed = Date.parse(part.includes("T") ? part : part.replace(" ", "T"));
+    if (Number.isNaN(parsed)) return "—";
+    return formatElapsed(nowMs - parsed);
+  }).join(", ");
+}
+
+function tickUptime() {
+  rows.querySelectorAll("tr.main").forEach((row) => {
+    const site = state.sites.find((item) => String(item.id) === row.dataset.id);
+    if (!site) return;
+    const cell = row.querySelector("[data-field='uptime']");
+    if (!cell || selectionInside(cell)) return;
+    const text = liveUptime(site);
+    if (cell.textContent !== text) cell.textContent = text;
+  });
+}
+
 load(false);
 schedule();
+setInterval(tickClock, 500);
+setInterval(tickUptime, 1000);

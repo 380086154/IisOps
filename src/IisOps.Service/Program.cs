@@ -10,7 +10,8 @@ var builder = WebApplication.CreateBuilder(new WebApplicationOptions
     Args = args,
     ContentRootPath = AppContext.BaseDirectory,
 });
-builder.Host.UseWindowsService(options => options.ServiceName = "IisOps.Service");
+const string ServiceName = "IisOps.Service";
+builder.Host.UseWindowsService(options => options.ServiceName = ServiceName);
 if (string.IsNullOrWhiteSpace(builder.Configuration["Urls"]) && string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("ASPNETCORE_URLS")))
 {
     builder.WebHost.UseUrls("http://127.0.0.1:5090");
@@ -34,10 +35,12 @@ if (database.InitialAdminFile is { } adminFile)
 var runtime = new IisRuntime(
     log,
     database,
-    new ServiceInfo(ProductVersion(), Environment.MachineName, DateTimeOffset.Now),
+    new ServiceInfo(ProductVersion(), Environment.MachineName, DateTimeOffset.UtcNow),
     TimeSpan.FromSeconds(Seconds(builder.Configuration["Service:SnapshotSeconds"], 5)),
     TimeSpan.FromSeconds(Seconds(builder.Configuration["Service:SiteCacheSeconds"], 30)));
+var keepalive = new KeepaliveLoop(runtime, database, log);
 builder.Services.AddSingleton(runtime);
+builder.Services.AddSingleton(keepalive);
 builder.Services.AddSingleton<HubExceptionLog>();
 builder.Services.AddSignalR(options =>
 {
@@ -62,9 +65,21 @@ app.Use(async (context, next) =>
     await next();
 });
 app.MapHub<IisHub>(ServiceHub.Path);
-app.Lifetime.ApplicationStarted.Register(() => log.Write("Information", "Startup", $"已监听 {string.Join(", ", app.Urls)}"));
+using var gate = new CancellationTokenSource();
+app.Lifetime.ApplicationStarted.Register(() =>
+{
+    log.Write("Information", "Startup", $"已监听 {string.Join(", ", app.Urls)}");
+    // 回调返回后，Windows 才会把服务标成已运行。采集放到另一条线程里等这个状态。
+    ServiceLaunch.AfterRunning(ServiceName, log, gate.Token, () =>
+    {
+        runtime.Start();
+        keepalive.Start();
+    });
+});
 app.Lifetime.ApplicationStopping.Register(() =>
 {
+    gate.Cancel();
+    keepalive.Dispose();
     runtime.Dispose();
     log.Dispose();
 });

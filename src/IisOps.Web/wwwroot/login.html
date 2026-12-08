@@ -2,22 +2,23 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8" />
-  <title>登录 · IIS Ops</title>
+  <title data-i18n="page.login">登录 · IIS Ops</title>
   <link rel="stylesheet" href="/app.css" />
   <script src="/theme.js"></script>
 </head>
 <body>
-  <button class="theme-float" data-theme type="button">浅色</button>
+  <div class="corner" id="shell-tools"></div>
   <main class="panel">
     <h1>IIS Ops</h1>
-    <p>使用管理员创建的邮箱登录。没有公开注册。</p>
+    <p data-i18n="login.lead">使用管理员创建的邮箱登录。没有公开注册。</p>
     <form id="form">
-      <label>邮箱<input name="email" type="email" required /></label>
-      <label>密码<input name="password" type="password" required /></label>
-      <button type="submit">登录</button>
-      <p id="error" hidden></p>
+      <label><span data-i18n="login.email">邮箱</span><input name="email" type="email" required /></label>
+      <label><span data-i18n="login.password">密码</span><input name="password" type="password" required /></label>
+      <button class="primary" type="submit" data-i18n="login.submit" style="width:100%;margin-top:3px;">登录</button>
+      <p id="error" class="warn" hidden></p>
     </form>
   </main>
+  <script src="/shell.js"></script>
   <script>
     document.querySelector("#form").addEventListener("submit", async (event) => {
       event.preventDefault();
@@ -27,13 +28,16 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email: data.get("email"), password: data.get("password") }),
       });
-      if (response.ok) location.href = "/";
-      else {
-        const payload = await response.json();
-        const error = document.querySelector("#error");
-        error.hidden = false;
-        error.textContent = payload.message || "登录失败。";
+      if (response.ok) {
+        const payload = await response.json().catch(() => ({}));
+        if (payload.language) localStorage.setItem("iisops-lang", payload.language);
+        location.href = "/";
+        return;
       }
+      const payload = await response.json().catch(() => ({}));
+      const error = document.querySelector("#error");
+      error.hidden = false;
+      error.textContent = payload.code && window.Iis ? Iis.t(payload.code) : (payload.message || "");
     });
   </script>
 </body>

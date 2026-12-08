@@ -78,6 +78,9 @@ public sealed class IisService
     public Task<DeploymentPage> DeploymentsAsync(int skip, int take, CancellationToken ct) =>
         _client.InvokeAsync<DeploymentPage>(ServiceHub.Deployments, [skip, take], ct);
 
+    public Task<DeploymentRow?> LatestDeploymentAsync(long siteId, string? siteName, CancellationToken ct) =>
+        _client.InvokeAsync<DeploymentRow?>(ServiceHub.LatestDeployment, [siteId, siteName], ct);
+
     public Task<string?> TranscriptAsync(long id, CancellationToken ct) =>
         _client.InvokeAsync<string?>(ServiceHub.Transcript, [id], ct);
 
@@ -90,6 +93,39 @@ public sealed class IisService
     public Task<IReadOnlyList<UserRow>> UsersAsync(CancellationToken ct) =>
         _client.InvokeAsync<IReadOnlyList<UserRow>>(ServiceHub.Users, [], ct);
 
-    public Task<CreateUserResult> CreateUserAsync(string email, string password, bool admin, CancellationToken ct) =>
-        _client.InvokeAsync<CreateUserResult>(ServiceHub.CreateUser, [email, password, admin], ct);
+    public Task<CreateUserResult> CreateUserAsync(string email, string password, bool admin, string? actor, CancellationToken ct) =>
+        _client.InvokeAsync<CreateUserResult>(ServiceHub.CreateUser, [email, password, admin, actor], ct);
+
+    public Task<UserMutation> UpdateUserAsync(long id, string kind, bool value, string? actor, CancellationToken ct) =>
+        _client.InvokeAsync<UserMutation>(ServiceHub.UpdateUser, [id, kind, value, actor], ct);
+
+    public Task<UserMutation> DeleteUserAsync(long id, string? actor, CancellationToken ct) =>
+        _client.InvokeAsync<UserMutation>(ServiceHub.DeleteUser, [id, actor], ct);
+
+    public Task<UserMutation> SetPasswordAsync(long id, string password, string? actor, CancellationToken ct) =>
+        _client.InvokeAsync<UserMutation>(ServiceHub.SetPassword, [id, password, actor], ct);
+
+    public Task<UserMutation> SetPreferencesAsync(string email, string? language, string? timeZone, CancellationToken ct) =>
+        _client.InvokeAsync<UserMutation>(ServiceHub.SetPreferences, [email, language, timeZone], ct);
+
+    public Task<KeepaliveBoard> KeepaliveAsync(CancellationToken ct) =>
+        _client.InvokeAsync<KeepaliveBoard>(ServiceHub.KeepaliveBoard, [], ct);
+
+    public Task KeepaliveSetEnabledAsync(bool enabled, CancellationToken ct) =>
+        _client.InvokeAsync(ServiceHub.KeepaliveSetEnabled, [enabled], ct);
+
+    public Task<string?> KeepaliveSetPathsAsync(string[] paths, CancellationToken ct) =>
+        _client.InvokeAsync<string?>(ServiceHub.KeepaliveSetPaths, [paths], ct);
+
+    public Task<string?> KeepaliveSetIntervalAsync(long siteId, string appPath, int? seconds, CancellationToken ct) =>
+        _client.InvokeAsync<string?>(ServiceHub.KeepaliveSetInterval, [siteId, appPath, seconds], ct);
+
+    public Task KeepaliveProbeAsync(long siteId, string appPath, CancellationToken ct) =>
+        _client.InvokeAsync(ServiceHub.KeepaliveProbe, [siteId, appPath], ct);
+
+    public Task KeepaliveReidentifyAsync(long siteId, string appPath, CancellationToken ct) =>
+        _client.InvokeAsync(ServiceHub.KeepaliveReidentify, [siteId, appPath], ct);
+
+    public Task<DeploymentRow?> FindDeploymentAsync(long id, CancellationToken ct) =>
+        _client.InvokeAsync<DeploymentRow?>(ServiceHub.FindDeployment, [id], ct);
 }
