@@ -4,11 +4,16 @@ using System.Text;
 namespace IisOps.Core;
 
 /// <summary>
-/// 站点是否发生变化只看运行结构：状态、绑定、应用程序、进程号和启动时间。
-/// 内存、运行时长、CPU 每次采集都会变，放进指纹会让所有正在运行的站点每轮都被标成已更新。
+/// 站点是否发生变化主要看运行结构：状态、绑定、应用程序、进程号和启动时间；
+/// 另外内存变化超过 5 MB 时也视为有变化，以便页面看到贴近真实的内存数据。
 /// </summary>
 public static class SiteChangeFingerprint
 {
+    public const long MemoryDeltaThresholdBytes = 5L * 1024 * 1024;
+
+    public static bool MemoryChanged(SiteModel previous, SiteModel current) =>
+        Math.Abs((previous.WorkingSetBytes ?? 0) - (current.WorkingSetBytes ?? 0)) > MemoryDeltaThresholdBytes;
+
     public static string Of(SiteModel site)
     {
         var builder = new StringBuilder();

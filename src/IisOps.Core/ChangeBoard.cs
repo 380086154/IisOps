@@ -32,7 +32,10 @@ public sealed class ChangeBoard<T>
 
     public IReadOnlyDictionary<string, ChangeEntry<T>> Items { get; }
 
-    public static ChangeBoard<T> Diff(ChangeBoard<T> previous, IReadOnlyList<(string Key, T Value, string Fingerprint)> next)
+    public static ChangeBoard<T> Diff(
+        ChangeBoard<T> previous,
+        IReadOnlyList<(string Key, T Value, string Fingerprint)> next,
+        Func<T, T, bool>? hasChanged = null)
     {
         var incoming = new Dictionary<string, (T Value, string Fingerprint)>(StringComparer.Ordinal);
         foreach (var row in next)
@@ -46,7 +49,8 @@ public sealed class ChangeBoard<T>
         {
             if (previous.Items.TryGetValue(pair.Key, out var existing)
                 && existing.Kind != ChangeKind.Deleted
-                && string.Equals(existing.Fingerprint, pair.Value.Fingerprint, StringComparison.Ordinal))
+                && string.Equals(existing.Fingerprint, pair.Value.Fingerprint, StringComparison.Ordinal)
+                && (hasChanged is null || !hasChanged(existing.Value, pair.Value.Value)))
             {
                 items[pair.Key] = existing;
                 continue;

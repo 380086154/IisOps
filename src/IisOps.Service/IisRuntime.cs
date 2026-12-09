@@ -400,7 +400,7 @@ public sealed class IisRuntime : IDisposable
             incoming.Add((site.Id.ToString(CultureInfo.InvariantCulture), site, SiteChangeFingerprint.Of(site)));
         }
 
-        var board = ChangeBoard<SiteModel>.Diff(current.Board, incoming);
+        var board = ChangeBoard<SiteModel>.Diff(current.Board, incoming, SiteChangeFingerprint.MemoryChanged);
         if (!current.Ready)
         {
             Log.Write("Information", "Collection", $"已采集 {snapshot.Sites.Count.ToString(CultureInfo.InvariantCulture)} 个站点");
