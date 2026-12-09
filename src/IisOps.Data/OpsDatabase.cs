@@ -269,29 +269,18 @@ public sealed partial class OpsDatabase : IDeployPathStore, IDeploymentStore
 
     public IReadOnlyList<DeploymentRow> Recent(int take) => Page(0, take).Items;
 
-    public DeploymentRow? Latest(long siteId, string? siteName)
+    public DeploymentRow? Latest(long siteId)
     {
         lock (_gate)
         {
             return Use(db =>
             {
-                // 站点编号对得上就用编号。旧记录没有编号时，再按站点名称取最近一条。
-                DeploymentRecord? item = null;
-                if (siteId > 0)
-                {
-                    item = db.Deployments.AsNoTracking()
-                        .Where(row => row.SiteId == siteId)
-                        .OrderByDescending(row => row.Id)
-                        .FirstOrDefault();
-                }
+                if (siteId <= 0) return null;
 
-                if (item is null && !string.IsNullOrWhiteSpace(siteName))
-                {
-                    item = db.Deployments.AsNoTracking()
-                        .Where(row => row.SiteName == siteName)
-                        .OrderByDescending(row => row.Id)
-                        .FirstOrDefault();
-                }
+                var item = db.Deployments.AsNoTracking()
+                    .Where(row => row.SiteId == siteId)
+                    .OrderByDescending(row => row.Id)
+                    .FirstOrDefault();
 
                 return item is null ? null : ToRow(item);
             });
@@ -315,7 +304,7 @@ public sealed partial class OpsDatabase : IDeployPathStore, IDeploymentStore
                     .OrderByDescending(item => item.Id)
                     .Skip(start)
                     .Take(limit)
-                    .Select(item => new DeploymentRow(item.Id, item.Actor, item.SiteName, item.Target, item.Destination, item.Archive, item.Succeeded, item.FileCount, item.Seconds, item.CreatedAt, item.Terminal, item.SiteId))
+                    .Select(item => ToRow(item))
                     .ToArray();
                 return new DeploymentPage(items, total, max);
             });
@@ -503,7 +492,7 @@ internal static class DeploymentNames
 {
     public static string IdSafe(this DeploymentNote note)
     {
-        var chars = note.SiteName.Where(ch => char.IsAsciiLetterOrDigit(ch) || ch is '-' or '_').Take(24).ToArray();
+        var chars = note.SiteName.Where(ch => char.IsAsciiLetterOrDigit(ch) || ch is '-' or '_').Take(50).ToArray();
         return chars.Length == 0 ? "site" : new string(chars);
     }
 }

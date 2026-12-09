@@ -94,9 +94,9 @@ public static class OpsEndpoints
                 }),
             });
         });
-        app.MapGet("/api/deployments/latest", async (long? siteId, string? site, CancellationToken ct) =>
+        app.MapGet("/api/deployments/latest", async (long? siteId, CancellationToken ct) =>
         {
-            var row = await service.LatestDeploymentAsync(siteId ?? 0, site, ct);
+            var row = await service.LatestDeploymentAsync(siteId ?? 0, ct);
             if (row is null)
             {
                 return Results.NotFound();

@@ -76,7 +76,7 @@ public sealed class IisHub : Hub
 
     public DeploymentPage Deployments(int skip, int take) => _runtime.Database.Page(skip, take);
 
-    public DeploymentRow? LatestDeployment(long siteId, string? siteName) => _runtime.Database.Latest(siteId, siteName);
+    public DeploymentRow? LatestDeployment(long siteId) => _runtime.Database.Latest(siteId);
 
     public string? Transcript(long id) => _runtime.Database.ReadTranscript(id);
 

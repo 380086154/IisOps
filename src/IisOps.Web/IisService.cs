@@ -78,8 +78,8 @@ public sealed class IisService
     public Task<DeploymentPage> DeploymentsAsync(int skip, int take, CancellationToken ct) =>
         _client.InvokeAsync<DeploymentPage>(ServiceHub.Deployments, [skip, take], ct);
 
-    public Task<DeploymentRow?> LatestDeploymentAsync(long siteId, string? siteName, CancellationToken ct) =>
-        _client.InvokeAsync<DeploymentRow?>(ServiceHub.LatestDeployment, [siteId, siteName], ct);
+    public Task<DeploymentRow?> LatestDeploymentAsync(long siteId, CancellationToken ct) =>
+        _client.InvokeAsync<DeploymentRow?>(ServiceHub.LatestDeployment, [siteId], ct);
 
     public Task<string?> TranscriptAsync(long id, CancellationToken ct) =>
         _client.InvokeAsync<string?>(ServiceHub.Transcript, [id], ct);

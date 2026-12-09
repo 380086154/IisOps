@@ -75,7 +75,7 @@ public interface IDeploymentStore
 
     DeploymentPage Page(int skip, int take);
 
-    DeploymentRow? Latest(long siteId, string? siteName);
+    DeploymentRow? Latest(long siteId);
 
     string? ReadTranscript(long id);
 }

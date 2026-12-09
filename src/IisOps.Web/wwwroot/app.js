@@ -609,7 +609,7 @@ async function showLatestLog(site) {
   const pre = document.querySelector("#log-drawer-text");
   drawer.hidden = false;
   pre.textContent = "";
-  const found = await api(`/api/deployments/latest?siteId=${encodeURIComponent(site.id)}&site=${encodeURIComponent(site.name)}`);
+  const found = await api(`/api/deployments/latest?siteId=${encodeURIComponent(site.id)}`);
   if (!found.ok) {
     pre.textContent = t("deployments.noLog");
     return;
