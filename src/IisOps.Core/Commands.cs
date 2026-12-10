@@ -691,12 +691,12 @@ public readonly record struct TextPiece(string Text, string? Status, string? Sit
 
 public static class StatusTable
 {
-    public static string Render(IisSnapshot snapshot, bool includeStopped, string? filter, IReadOnlyList<PsSelector>? selectors = null)
+    public static string Render(IisSnapshot snapshot, bool includeStopped, string? filter, IReadOnlyList<PsSelector>? selectors = null, int maxWidth = 0)
     {
-        return string.Join('\n', Lines(snapshot, includeStopped, filter, selectors).Select(line => string.Concat(line.Select(piece => piece.Text))));
+        return string.Join('\n', Lines(snapshot, includeStopped, filter, selectors, maxWidth).Select(line => string.Concat(line.Select(piece => piece.Text))));
     }
 
-    public static IReadOnlyList<IReadOnlyList<TextPiece>> Lines(IisSnapshot snapshot, bool includeStopped, string? filter, IReadOnlyList<PsSelector>? selectors = null)
+    public static IReadOnlyList<IReadOnlyList<TextPiece>> Lines(IisSnapshot snapshot, bool includeStopped, string? filter, IReadOnlyList<PsSelector>? selectors = null, int maxWidth = 0)
     {
         var header = new[] { "Site Name", "Site ID", "Status", "Uptime", "App Pool", "PID", "Ports", "Started At", "Memory" };
         var rows = snapshot.Sites
@@ -704,52 +704,155 @@ public static class StatusTable
             .OrderBy(site => site.Name, StringComparer.CurrentCultureIgnoreCase)
             .Select(ToRow)
             .ToList();
-        var widths = new int[header.Length];
+        if (!string.IsNullOrEmpty(filter))
+        {
+            rows = rows
+                .Where(row => string.Join("  ", row.Cells).ContainsAnyIgnoreCase(filter))
+                .ToList();
+        }
+
+        var natural = new int[header.Length];
         for (var column = 0; column < header.Length; column++)
         {
-            widths[column] = header[column].Length;
+            natural[column] = header[column].Length;
         }
 
         foreach (var row in rows)
         {
             for (var column = 0; column < row.Cells.Length; column++)
             {
-                widths[column] = Math.Max(widths[column], row.Cells[column].Length);
+                natural[column] = Math.Max(natural[column], row.Cells[column].Length);
             }
         }
 
-        var headerLine = ToPieces(header, widths, statusColumn: false, header: true, siteName: null);
+        var widths = FitWidths(natural, maxWidth, out var separator);
+        var headerLine = ToPieces(header, widths, separator, statusColumn: false, header: true, siteName: null);
         var lines = new List<IReadOnlyList<TextPiece>> { headerLine };
-        lines.AddRange(rows.Select(row => ToPieces(row.Cells, widths, statusColumn: true, header: false, siteName: row.SiteName)));
-        if (!string.IsNullOrEmpty(filter))
-        {
-            var matched = lines
-                .Skip(1)
-                .Where(line => string.Concat(line.Select(piece => piece.Text)).ContainsAnyIgnoreCase(filter))
-                .ToList();
-            lines = [headerLine, .. matched];
-        }
-
+        lines.AddRange(rows.Select(row => ToPieces(row.Cells, widths, separator, statusColumn: true, header: false, siteName: row.SiteName)));
         return lines;
     }
 
-    private static IReadOnlyList<TextPiece> ToPieces(IReadOnlyList<string> cells, IReadOnlyList<int> widths, bool statusColumn, bool header, string? siteName)
+    private static int[] FitWidths(int[] natural, int maxWidth, out string separator)
+    {
+        separator = "  ";
+        var gaps = Math.Max(0, natural.Length - 1);
+        var sum = natural.Sum();
+        if (maxWidth <= 0 || sum + gaps * 2 <= maxWidth)
+        {
+            return natural;
+        }
+
+        separator = " ";
+        if (sum + gaps <= maxWidth)
+        {
+            return natural;
+        }
+
+        var budget = Math.Max(natural.Length * 4, maxWidth - gaps);
+        var floors = new int[natural.Length];
+        // Site ID(1)、Status(2)、Memory(8) 宽度比较固定，优先保留完整；其余较宽列按需压缩分配。
+        int[] preferredCaps = [18, int.MaxValue, int.MaxValue, 10, 14, 8, 12, 19, int.MaxValue];
+        for (var i = 0; i < natural.Length; i++)
+        {
+            floors[i] = Math.Min(natural[i], preferredCaps[i]);
+        }
+
+        var widths = (int[])floors.Clone();
+        var floorSum = widths.Sum();
+        if (floorSum < budget)
+        {
+            var surplus = budget - floorSum;
+            var need = new int[natural.Length];
+            var weightedTotal = 0d;
+            for (var i = 0; i < natural.Length; i++)
+            {
+                need[i] = Math.Max(0, natural[i] - widths[i]);
+                weightedTotal += need[i] * (i == 0 ? 1.5d : 1d);
+            }
+
+            if (weightedTotal > 0)
+            {
+                var given = 0;
+                for (var i = 0; i < natural.Length; i++)
+                {
+                    if (need[i] == 0) continue;
+                    var share = Math.Min(need[i], (int)Math.Floor(surplus * (need[i] * (i == 0 ? 1.5d : 1d)) / weightedTotal));
+                    widths[i] += share;
+                    given += share;
+                }
+
+                var left = surplus - given;
+                while (left > 0)
+                {
+                    var best = -1;
+                    var bestNeed = 0;
+                    for (var i = 0; i < natural.Length; i++)
+                    {
+                        var gap = natural[i] - widths[i];
+                        if (gap > bestNeed)
+                        {
+                            bestNeed = gap;
+                            best = i;
+                        }
+                    }
+
+                    if (best < 0) break;
+                    widths[best]++;
+                    left--;
+                }
+            }
+        }
+        else if (floorSum > budget)
+        {
+            var excess = floorSum - budget;
+            // 窗口极窄时先压灵活列，再压固定列，最低保留 4 字符。
+            int[] shrinkOrder = [6, 4, 7, 3, 0, 5, 8, 2, 1];
+            while (excess > 0)
+            {
+                var shrunk = false;
+                foreach (var index in shrinkOrder)
+                {
+                    if (excess == 0) break;
+                    if (widths[index] > 4)
+                    {
+                        widths[index]--;
+                        excess--;
+                        shrunk = true;
+                    }
+                }
+
+                if (!shrunk) break;
+            }
+        }
+
+        return widths;
+    }
+
+    private static string Truncate(string text, int width)
+    {
+        if (text.Length <= width) return text;
+        if (width <= 1) return text[..Math.Max(0, width)];
+        return text[..(width - 1)] + "…";
+    }
+
+    private static IReadOnlyList<TextPiece> ToPieces(IReadOnlyList<string> cells, IReadOnlyList<int> widths, string separator, bool statusColumn, bool header, string? siteName)
     {
         var pieces = new List<TextPiece>(cells.Count);
         for (var i = 0; i < cells.Count; i++)
         {
-            var separator = i == cells.Count - 1 ? "" : "  ";
+            var gap = i == cells.Count - 1 ? "" : separator;
             var status = header ? "Header" : statusColumn && i == 2 ? cells[i] : null;
+            var value = Truncate(cells[i], widths[i]);
             if (i == 0 && siteName is not null)
             {
-                var pad = Math.Max(0, widths[i] - cells[i].Length);
-                pieces.Add(new TextPiece(cells[i], status, siteName));
-                pieces.Add(new TextPiece(new string(' ', pad) + separator, null));
+                var pad = Math.Max(0, widths[i] - value.Length);
+                pieces.Add(new TextPiece(value, status, siteName));
+                pieces.Add(new TextPiece(new string(' ', pad) + gap, null));
                 continue;
             }
 
-            var fitted = i == cells.Count - 1 ? cells[i].PadLeft(widths[i]) : cells[i].PadRight(widths[i]);
-            pieces.Add(new TextPiece(fitted + separator, status, StatusSite: statusColumn && i == 2 ? siteName : null));
+            var fitted = i == cells.Count - 1 ? value.PadLeft(widths[i]) : value.PadRight(widths[i]);
+            pieces.Add(new TextPiece(fitted + gap, status, StatusSite: statusColumn && i == 2 ? siteName : null));
         }
 
         if (pieces.Count > 0)

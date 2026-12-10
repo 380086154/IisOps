@@ -1112,7 +1112,8 @@ public partial class TerminalView : UserControl
     private void UpdateViewWidth()
     {
         var charWidth = Math.Max(1, Measure("n"));
-        _session.ViewWidth = Math.Max(40, (int)(Math.Max(Scroller.ViewportWidth, ActualWidth) / charWidth));
+        var viewport = Scroller.ViewportWidth > 1 ? Scroller.ViewportWidth : Math.Max(0, ActualWidth - 24);
+        _session.ViewWidth = Math.Max(40, (int)(viewport / charWidth));
     }
 
     private void FitWidth()
