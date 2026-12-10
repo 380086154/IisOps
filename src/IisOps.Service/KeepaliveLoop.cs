@@ -212,41 +212,76 @@ public sealed class KeepaliveLoop : IDisposable
         await _slots.WaitAsync(_stop.Token).ConfigureAwait(false);
         try
         {
-            var probes = attempt.Pin.Identified
-                ? new[] { attempt.Pin.Probe ?? "/" }
-                : attempt.Paths.Append("/").ToArray();
+            var probes = attempt.Paths.Append("/").ToArray();
             KeepaliveObservation? last = null;
-            string? chosen = attempt.Pin.Identified ? attempt.Pin.Probe ?? "/" : null;
+            string? chosenProbe = null;
+            string? chosenVia = null;
+            var matched = false;
+
+            if (attempt.Pin.Identified)
+            {
+                var knownVia = string.IsNullOrEmpty(attempt.Choice.Host) ? attempt.Pin.Via : null;
+                var (observation, hit) = await RequestAsync(attempt, attempt.Pin.Probe ?? "/", knownVia, getIfNotMatched: false).ConfigureAwait(false);
+                last = observation;
+                if (hit)
+                {
+                    chosenProbe = attempt.Pin.Probe ?? "/";
+                    chosenVia = knownVia;
+                    matched = true;
+                }
+            }
+
+            if (!matched)
+            {
+                foreach (var host in KeepaliveRules.HostAttempts(attempt.Choice.Host, LocalAddresses()))
+                {
+                    var via = string.IsNullOrEmpty(attempt.Choice.Host) ? host : null;
             foreach (var probe in probes)
             {
-                var uri = KeepaliveRules.Address(attempt.Choice, KeepaliveRules.JoinPath(attempt.AppPath, probe));
-                last = await OnceAsync(uri).ConfigureAwait(false);
-                if (attempt.Pin.Identified)
+                        var (observation, hit) = await RequestAsync(attempt, probe, via, getIfNotMatched: true).ConfigureAwait(false);
+                        last = observation;
+                        if (!hit)
                 {
+                            continue;
+                }
+
+                        chosenProbe = string.IsNullOrWhiteSpace(probe) ? "/" : probe;
+                        chosenVia = via;
+                        matched = true;
                     break;
                 }
 
-                if (last.Status is int status && KeepaliveRules.Succeeded(status))
-                {
-                    chosen = string.IsNullOrWhiteSpace(probe) ? "/" : probe;
-                    break;
-                }
-
-                if (probe == "/")
+                    if (matched)
                 {
                     chosen = "/";
                     break;
                 }
             }
+            }
 
             chosen ??= "/";
             var finished = DateTimeOffset.UtcNow;
+            if (matched)
+            {
             _database.SaveKeepalivePin(attempt.Pin with
             {
-                Probe = chosen,
+                    Probe = chosenProbe,
+                    Via = chosenVia,
                 Identified = true,
                 NextDue = finished.AddSeconds(attempt.EffectiveSeconds),
             });
+            }
+            else
+            {
+                _database.SaveKeepalivePin(attempt.Pin with
+                {
+                    Probe = null,
+                    Via = null,
+                    Identified = false,
+                    NextDue = finished.AddSeconds(attempt.EffectiveSeconds),
+                });
+            }
+
             if (last is not null)
             {
                 _last[attempt.Key] = last;
@@ -266,14 +301,33 @@ public sealed class KeepaliveLoop : IDisposable
         }
     }
 
-    private async Task<KeepaliveObservation> OnceAsync(Uri uri)
+    /// <summary>
+    /// 先发 OPTIONS。只要这次响应是站点进程写的（包括 400、404），就记下该地址，不再发 GET。
+    /// 预检没连上时才补一次 GET。HTTP.sys 因主机名无效拒掉时，同一地址的 GET 也进不去，直接换下一个地址。
+    /// </summary>
+    private async Task<(KeepaliveObservation Observation, bool Matched)> RequestAsync(Attempt attempt, string probe, string? via, bool getIfNotMatched)
+    {
+        var uri = KeepaliveRules.Address(attempt.Choice, KeepaliveRules.JoinPath(attempt.AppPath, probe), via);
+        var preflight = await OnceAsync(uri, HttpMethod.Options).ConfigureAwait(false);
+        if (KeepaliveRules.ReachedApplication(preflight.Ok, preflight.Status, preflight.Body)
+            || !getIfNotMatched
+            || KeepaliveRules.RejectedByHostname(preflight.Status, preflight.Body))
+        {
+            return (preflight, KeepaliveRules.ReachedApplication(preflight.Ok, preflight.Status, preflight.Body));
+        }
+
+        var get = await OnceAsync(uri, HttpMethod.Get).ConfigureAwait(false);
+        return (get, KeepaliveRules.ReachedApplication(get.Ok, get.Status, get.Body));
+    }
+
+    private async Task<KeepaliveObservation> OnceAsync(Uri uri, HttpMethod method)
     {
         var watch = Stopwatch.StartNew();
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
         limit.CancelAfter(TimeSpan.FromSeconds(KeepaliveRules.RequestTimeoutSeconds));
         try
         {
-            using var request = new HttpRequestMessage(HttpMethod.Get, uri);
+            using var request = new HttpRequestMessage(method, uri);
             using var response = await Http().SendAsync(request, HttpCompletionOption.ResponseHeadersRead, limit.Token).ConfigureAwait(false);
             var body = await ReadBodyAsync(response, limit.Token).ConfigureAwait(false);
             return new KeepaliveObservation(DateTimeOffset.UtcNow, uri.ToString(), (int)response.StatusCode, watch.ElapsedMilliseconds, true, null, body);
@@ -317,6 +371,122 @@ public sealed class KeepaliveLoop : IDisposable
         _database.SaveKeepalivePin(pin with { NextDue = due });
     }
 
+    private void PublishDiffLocked(bool enabled, int defaultIntervalSeconds, IReadOnlyList<string> paths, IReadOnlyList<KeepaliveRow> rows)
+    {
+        var metaFingerprint = string.Create(
+            System.Globalization.CultureInfo.InvariantCulture,
+            $"{enabled}\u001f{defaultIntervalSeconds}\u001f{string.Join('\u001e', paths)}");
+        var metaChanged = !string.Equals(_metaFingerprint, metaFingerprint, StringComparison.Ordinal);
+
+        var incoming = new Dictionary<string, (KeepaliveRow Row, string Fingerprint)>(rows.Count, StringComparer.Ordinal);
+        foreach (var row in rows)
+        {
+            incoming[Key(row.SiteId, row.AppPath)] = (row, RowFingerprint(row));
+        }
+
+        var changedKeys = new List<string>();
+        foreach (var pair in incoming)
+        {
+            if (_entries.TryGetValue(pair.Key, out var existing)
+                && existing.Kind != ChangeKind.Deleted
+                && string.Equals(existing.Fingerprint, pair.Value.Fingerprint, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            var kind = !_entries.ContainsKey(pair.Key) || _entries[pair.Key].Kind == ChangeKind.Deleted
+                ? ChangeKind.Added
+                : ChangeKind.Updated;
+            _entries[pair.Key] = new ChangeEntry<KeepaliveRow>(pair.Value.Row, kind, 0, pair.Value.Fingerprint);
+            changedKeys.Add(pair.Key);
+        }
+
+        foreach (var key in _entries.Keys.ToArray())
+        {
+            if (incoming.ContainsKey(key))
+            {
+                continue;
+            }
+
+            var existing = _entries[key];
+            if (existing.Kind == ChangeKind.Deleted)
+            {
+                continue;
+            }
+
+            _entries[key] = new ChangeEntry<KeepaliveRow>(existing.Value, ChangeKind.Deleted, 0, existing.Fingerprint);
+            changedKeys.Add(key);
+        }
+
+        if (!metaChanged && changedKeys.Count == 0 && _revision > 0)
+        {
+            return;
+        }
+
+        _revision++;
+        if (metaChanged || _metaRevision == 0)
+        {
+            _metaFingerprint = metaFingerprint;
+            _metaRevision = _revision;
+        }
+
+        foreach (var key in changedKeys)
+        {
+            _entries[key] = _entries[key] with { Revision = _revision };
+        }
+    }
+
+    private static string RowFingerprint(KeepaliveRow row) =>
+        string.Create(
+            System.Globalization.CultureInfo.InvariantCulture,
+            $"{row.SiteId}\u001f{row.SiteName}\u001f{row.AppPath}\u001f{row.Pool}\u001f{row.SiteStatus}\u001f{row.Url}\u001f{row.Host}\u001f{row.Identified}\u001f{row.IntervalSeconds}\u001f{row.EffectiveSeconds}\u001f{row.Shortened}\u001f{row.IdleSeconds}\u001f{row.NextDue?.UtcTicks}\u001f{row.Phase}\u001f{row.Last?.At.UtcTicks}\u001f{row.Last?.Status}\u001f{row.Last?.Milliseconds}\u001f{row.Last?.Ok}\u001f{row.Last?.Error}\u001f{row.Last?.Body}");
+
+    private IReadOnlyList<string> LocalAddresses()
+    {
+        var now = DateTimeOffset.UtcNow;
+        if (now - _localAddressesAt < TimeSpan.FromSeconds(30))
+        {
+            return _localAddresses;
+        }
+
+        var found = new List<string>();
+        try
+        {
+            foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
+            {
+                if (nic.OperationalStatus != OperationalStatus.Up || nic.NetworkInterfaceType == NetworkInterfaceType.Loopback)
+                {
+                    continue;
+                }
+
+                foreach (var unicast in nic.GetIPProperties().UnicastAddresses)
+                {
+                    var address = unicast.Address;
+                    if (address.AddressFamily != AddressFamily.InterNetwork || IPAddress.IsLoopback(address))
+                    {
+                        continue;
+                    }
+
+                    var text = address.ToString();
+                    if (text.StartsWith("169.254.", StringComparison.Ordinal) || found.Contains(text, StringComparer.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    found.Add(text);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            _log.WriteException(ex);
+        }
+
+        _localAddresses = found.ToArray();
+        _localAddressesAt = now;
+        return _localAddresses;
+    }
+
     private static string Key(long siteId, string appPath) => siteId.ToString(System.Globalization.CultureInfo.InvariantCulture) + "\n" + appPath;
 
     private static int Stagger(long siteId, string appPath)
@@ -336,7 +506,10 @@ public sealed class KeepaliveLoop : IDisposable
                 var socket = new Socket(SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
                 try
                 {
-                    await socket.ConnectAsync(IPAddress.Loopback, context.DnsEndPoint.Port, cancellationToken).ConfigureAwait(false);
+                    // 主机名仍走回环，由 Host 头选站点。IP 必须真的连到那块网卡，否则 HTTP.sys 会按目标地址拒掉。
+                    var host = context.DnsEndPoint.Host;
+                    var address = IPAddress.TryParse(host, out var parsed) ? parsed : IPAddress.Loopback;
+                    await socket.ConnectAsync(address, context.DnsEndPoint.Port, cancellationToken).ConfigureAwait(false);
                     return new NetworkStream(socket, ownsSocket: true);
                 }
                 catch

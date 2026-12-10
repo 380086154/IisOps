@@ -90,6 +90,34 @@ public class SiteChangeFingerprintTests
         Assert.NotEqual(SiteChangeFingerprint.Of(left), SiteChangeFingerprint.Of(right));
     }
 
+    [Fact]
+    public void MemoryDeltaOverFiveMegabytesCountsAsAChange()
+    {
+        var started = new DateTimeOffset(2026, 12, 5, 8, 0, 0, TimeSpan.Zero);
+        const long mb = 1024L * 1024L;
+        var initial = Site(started, 50 * mb, "00:01:00");
+        var smallDrift = Site(started, 55 * mb, "00:02:00");
+        var bigDrift = Site(started, 55 * mb + 1, "00:03:00");
+
+        var first = ChangeBoard<SiteModel>.Diff(
+            ChangeBoard<SiteModel>.Empty,
+            [("16", initial, SiteChangeFingerprint.Of(initial))],
+            SiteChangeFingerprint.MemoryChanged);
+        var second = ChangeBoard<SiteModel>.Diff(
+            first,
+            [("16", smallDrift, SiteChangeFingerprint.Of(smallDrift))],
+            SiteChangeFingerprint.MemoryChanged);
+        var third = ChangeBoard<SiteModel>.Diff(
+            second,
+            [("16", bigDrift, SiteChangeFingerprint.Of(bigDrift))],
+            SiteChangeFingerprint.MemoryChanged);
+
+        Assert.Same(first, second);
+        Assert.Equal(1, second.Revision);
+        Assert.Equal(2, third.Revision);
+        Assert.Equal(ChangeKind.Updated, Assert.Single(third.Select(full: false, since: 1)).Kind);
+    }
+
     private static SiteModel Site(DateTimeOffset started, long memory, string uptime) => new()
     {
         Id = 16,

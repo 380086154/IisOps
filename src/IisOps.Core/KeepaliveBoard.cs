@@ -14,6 +14,7 @@ public sealed record KeepaliveRow(
     string SiteName,
     string AppPath,
     string Pool,
+    string SiteStatus,
     string? Url,
     string? Host,
     bool Identified,
@@ -32,10 +33,22 @@ public sealed record KeepaliveBoard(
     IReadOnlyList<string> Paths,
     IReadOnlyList<KeepaliveRow> Rows);
 
+public sealed record KeepaliveChangeRow(string Change, long Revision, KeepaliveRow Row);
+
+public sealed record KeepaliveFeed(
+    long Revision,
+    bool Full,
+    bool Enabled,
+    int DefaultIntervalSeconds,
+    DateTimeOffset ServerNow,
+    IReadOnlyList<string>? Paths,
+    IReadOnlyList<KeepaliveChangeRow> Rows);
+
 public sealed record KeepalivePinState(
     long SiteId,
     string AppPath,
     string? Probe,
     bool Identified,
     int? IntervalSeconds,
-    DateTimeOffset? NextDue);
+    DateTimeOffset? NextDue,
+    string? Via = null);

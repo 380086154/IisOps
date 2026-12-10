@@ -13,7 +13,7 @@ public enum DisplayStatus
 
 public static class DisplayStatusRules
 {
-    public const string Missing = "—";
+    public const string Missing = "-";
 
     public static DisplayStatus ForApplication(string? siteState, string? poolState, int? workerCount)
     {

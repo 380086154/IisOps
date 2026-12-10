@@ -87,9 +87,58 @@ public static class KeepaliveRules
         return best;
     }
 
-    public static Uri Address(BindingChoice choice, string path)
+    public const string LoopbackHost = "127.0.0.1";
+
+    /// <summary>
+    /// 绑定没有指定主机名时，先试 127.0.0.1，再试本机网卡上的 IP。绑定写了主机名就只用那个名字。
+    /// </summary>
+    public static IReadOnlyList<string> HostAttempts(string? boundHost, IEnumerable<string> localAddresses)
     {
-        var host = string.IsNullOrEmpty(choice.Host) ? "127.0.0.1" : choice.Host;
+        if (!string.IsNullOrEmpty(boundHost))
+        {
+            return [boundHost];
+        }
+
+        var hosts = new List<string> { LoopbackHost };
+        foreach (var address in localAddresses)
+        {
+            if (!string.IsNullOrWhiteSpace(address)
+                && !address.Equals(LoopbackHost, StringComparison.OrdinalIgnoreCase)
+                && !hosts.Contains(address, StringComparer.OrdinalIgnoreCase))
+            {
+                hosts.Add(address);
+            }
+        }
+
+        return hosts;
+    }
+
+    /// <summary>
+    /// HTTP.sys 在请求还没进工作进程时回的「主机名无效」。这种 400 不会把应用程序池拉起来。
+    /// </summary>
+    public static bool RejectedByHostname(int? status, string? body)
+    {
+        if (status != 400 || string.IsNullOrEmpty(body))
+        {
+            return false;
+        }
+
+        return body.Contains("Invalid Hostname", StringComparison.OrdinalIgnoreCase)
+            || body.Contains("hostname is invalid", StringComparison.OrdinalIgnoreCase)
+            || body.Contains("无效的主机名", StringComparison.Ordinal)
+            || body.Contains("主机名无效", StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// 响应已经由站点进程写出。400、404、500 都算，保活要的是把应用程序池拉起来。
+    /// 连接失败，以及 HTTP.sys 因主机名无效在门口拒绝的 400，不算。
+    /// </summary>
+    public static bool ReachedApplication(bool ok, int? status, string? body) =>
+        ok && status is not null && !RejectedByHostname(status, body);
+
+    public static Uri Address(BindingChoice choice, string path, string? via = null)
+    {
+        var host = !string.IsNullOrEmpty(choice.Host) ? choice.Host : string.IsNullOrEmpty(via) ? LoopbackHost : via;
         return new UriBuilder(choice.Scheme, host, choice.Port, path).Uri;
     }
 

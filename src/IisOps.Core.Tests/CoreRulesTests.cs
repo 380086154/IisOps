@@ -100,7 +100,7 @@ public class SnapshotComposerTests
         Assert.DoesNotContain("停止", hidden, StringComparison.Ordinal);
         var shown = StatusTable.Render(snapshot, includeStopped: true, filter: null);
         Assert.Contains("Stopped", shown, StringComparison.Ordinal);
-        Assert.Contains("—", shown, StringComparison.Ordinal);
+        Assert.Contains("-", shown, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -403,6 +403,38 @@ public class CommandParserTests
         Assert.EndsWith("MEMORY  ", first.Lines[0][3].Text, StringComparison.Ordinal);
         Assert.StartsWith(" ", first.Lines[0][3].Text, StringComparison.Ordinal);
         Assert.EndsWith("4.0 KiB  ", first.Lines[1][3].Text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void StatusTableFitsWithinMaxWidthAndKeepsCompactColumns()
+    {
+        var collected = new DateTimeOffset(2026, 11, 23, 8, 0, 0, TimeSpan.Zero);
+        var snapshot = SnapshotComposer.Compose(
+            "dev",
+            collected,
+            [Samples.Pool("WordsOnline.VeryLongApplicationPoolNameForStagingEnvironment", "Started", Samples.Worker(12345, "g", collected.AddMinutes(-15), 120L * 1024 * 1024))],
+            [
+                new SiteObservation(
+                    17,
+                    "WordsOnline.VeryLongSiteNameForStaging8088",
+                    "Started",
+                    [new ApplicationObservation("/", "WordsOnline.VeryLongApplicationPoolNameForStagingEnvironment")],
+                    true,
+                    [
+                        new BindingObservation("http", "*:8088:staging-one.example.com"),
+                        new BindingObservation("https", "*:8443:staging-two.example.com"),
+                        new BindingObservation("http", "*:8089:staging-three.example.com"),
+                    ]),
+            ]);
+
+        var rendered = StatusTable.Render(snapshot, includeStopped: false, filter: null, selectors: null, maxWidth: 120);
+        var lines = rendered.Split('\n');
+        Assert.Equal(2, lines.Length);
+        Assert.All(lines, line => Assert.True(line.Length <= 120, $"Line length {line.Length} exceeded 120: {line}"));
+        Assert.Contains("17", lines[1], StringComparison.Ordinal);
+        Assert.Contains("Running", lines[1], StringComparison.Ordinal);
+        Assert.Contains("12345", lines[1], StringComparison.Ordinal);
+        Assert.Contains("120.0 MiB", lines[1], StringComparison.Ordinal);
     }
 
 }

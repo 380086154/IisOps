@@ -31,6 +31,26 @@ public class KeepaliveRuleTests
     }
 
     [Fact]
+    public void UnnamedBindingTriesLoopbackBeforeTheMachineAddress()
+    {
+        var hosts = KeepaliveRules.HostAttempts(null, ["10.36.0.157", "127.0.0.1", "10.36.0.157"]);
+        Assert.Equal(["127.0.0.1", "10.36.0.157"], hosts);
+        Assert.Equal(["app.example"], KeepaliveRules.HostAttempts("app.example", ["10.36.0.157"]));
+    }
+
+    [Fact]
+    public void HostnameRejectionFromHttpSysDoesNotCountAsReachingTheSite()
+    {
+        Assert.True(KeepaliveRules.RejectedByHostname(400, "Bad Request - Invalid Hostname"));
+        Assert.False(KeepaliveRules.ReachedApplication(true, 400, "<h2>Bad Request - Invalid Hostname</h2>"));
+        Assert.True(KeepaliveRules.RejectedByHostname(400, "错误的请求 - 无效的主机名"));
+        Assert.True(KeepaliveRules.ReachedApplication(true, 400, """{"title":"Bad Request","status":400}"""));
+        Assert.True(KeepaliveRules.ReachedApplication(true, 404, "not found"));
+        Assert.True(KeepaliveRules.ReachedApplication(true, 500, "error"));
+        Assert.False(KeepaliveRules.ReachedApplication(false, null, null));
+    }
+
+    [Fact]
     public void LanguagePackRejectsBuiltInCodesAndDroppedPlaceholders()
     {
         var english = new Dictionary<string, string> { ["act.confirmRestart"] = "Restart {site}?" };
