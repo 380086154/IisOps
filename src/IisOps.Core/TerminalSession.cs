@@ -290,7 +290,8 @@ public sealed class TerminalSession
                 null,
                 null,
                 null,
-                OperationTerminal),
+                OperationTerminal,
+                VersionRule: selected?.VersionRule),
             cancellationToken).ConfigureAwait(false);
         return new TerminalResponse(TerminalAction.Continue, lines.Select(line => new TerminalLine([new TextPiece(line, null)])).ToArray());
     }
@@ -312,7 +313,7 @@ public sealed class TerminalSession
             watch.Stop();
             // SnapshotLog.Write(_log, snapshot);
             _log.Write("Information", "Collection", End(watch));
-            var lines = StatusTable.Lines(snapshot, ps.All, ps.Filter, ps.Selectors)
+            var lines = StatusTable.Lines(snapshot, ps.All, ps.Filter, ps.Selectors, ViewWidth)
                 .Select(pieces => new TerminalLine(pieces))
                 .ToList();
             if (snapshot.Warnings.Count > 0)

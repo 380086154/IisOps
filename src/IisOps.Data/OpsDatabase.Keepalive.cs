@@ -15,7 +15,7 @@ public sealed partial class OpsDatabase
                 var paths = db.KeepalivePaths.OrderBy(item => item.Sort).ThenBy(item => item.Id).Select(item => item.Path).ToArray();
                 var pins = db.KeepalivePins
                     .AsEnumerable()
-                    .Select(item => new KeepalivePinState(item.SiteId, item.AppPath, item.Probe, item.Identified, item.IntervalSeconds, item.NextDue))
+                    .Select(item => new KeepalivePinState(item.SiteId, item.AppPath, item.Probe, item.Identified, item.IntervalSeconds, item.NextDue, item.Via))
                     .ToArray();
                 return (
                     option?.Enabled ?? true,
@@ -90,6 +90,7 @@ public sealed partial class OpsDatabase
                 }
 
                 row.Probe = pin.Probe;
+                row.Via = pin.Via;
                 row.Identified = pin.Identified;
                 row.IntervalSeconds = pin.IntervalSeconds;
                 row.NextDue = pin.NextDue;

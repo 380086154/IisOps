@@ -149,19 +149,16 @@ public partial class DeployWindow : Window
             Background = BrushOf(selected ? "#162430" : "#1C1C1C"),
             Cursor = Cursors.Hand,
         };
-        var name = new TextBox
+        var name = new TextBlock
         {
-            Text = target.Name,
-            FontSize = 16,
-            Background = Brushes.Transparent,
-            Foreground = BrushOf("#CCCCCC"),
-            BorderThickness = new Thickness(0, 0, 0, 1),
-            BorderBrush = BrushOf("#3A3A3A"),
-            CaretBrush = BrushOf("#CCCCCC"),
+            Text = DeployTargetRules.Display(target.Name),
+            FontSize = 15,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = BrushOf("#E5E5E5"),
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            ToolTip = target.Name,
         };
         var captured = index;
-        name.LostFocus += (_, _) => Rename(captured, name.Text);
-        name.PreviewMouseLeftButtonDown += (_, e) => e.Handled = false;
         var path = new TextBlock
         {
             Text = string.IsNullOrWhiteSpace(target.Path) ? "未设置" : target.Path,
@@ -180,40 +177,99 @@ public partial class DeployWindow : Window
             Select(captured);
             OpenOrCopy(target.Path);
         };
-        var restart = new CheckBox
+
+        var tags = new WrapPanel { Margin = new Thickness(0, 6, 0, 0) };
+        if (target.Restart)
         {
-            Content = "部署后重启",
-            IsChecked = target.Restart,
-            Margin = new Thickness(12, 0, 0, 0),
-            HorizontalAlignment = HorizontalAlignment.Right,
-            VerticalAlignment = VerticalAlignment.Center,
-            Foreground = BrushOf("#CCCCCC"),
-        };
-        restart.Checked += (_, _) => SetRestart(captured, true);
-        restart.Unchecked += (_, _) => SetRestart(captured, false);
+            tags.Children.Add(Badge("部署后重启"));
+        }
+
+        var versionRule = VersionBumpRules.Parse(target.VersionRule);
+        if (versionRule is not null)
+        {
+            tags.Children.Add(Badge("版本号更新", versionRule.File));
+        }
+
         var links = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        links.Children.Add(Link("更改", () => { Select(captured); ChoosePath(); }));
-        links.Children.Add(Link("左移", () => Move(captured, -1)));
-        links.Children.Add(Link("右移", () => Move(captured, 1)));
-        links.Children.Add(Link("删除", () => Remove(captured)));
+        links.Children.Add(Link("编辑", () => EditTarget(captured)));
+        var moreButton = Link("▾", () => { });
+        moreButton.Click += (sender, e) =>
+        {
+            e.Handled = true;
+            var menu = new ContextMenu { PlacementTarget = (UIElement)sender, Placement = PlacementMode.Bottom };
+            var left = new MenuItem { Header = "左移", IsEnabled = captured > 0 };
+            left.Click += (_, _) => Move(captured, -1);
+            var right = new MenuItem { Header = "右移", IsEnabled = captured < _targets.Count - 1 };
+            right.Click += (_, _) => Move(captured, 1);
+            var del = new MenuItem { Header = "删除", IsEnabled = _targets.Count > 1 };
+            del.Click += (_, _) => Remove(captured);
+            menu.Items.Add(left);
+            menu.Items.Add(right);
+            menu.Items.Add(del);
+            menu.IsOpen = true;
+        };
+        links.Children.Add(moreButton);
+
         var tools = new DockPanel { Margin = new Thickness(0, 8, 0, 0), LastChildFill = false };
         DockPanel.SetDock(links, Dock.Left);
-        DockPanel.SetDock(restart, Dock.Right);
         tools.Children.Add(links);
-        tools.Children.Add(restart);
+
+        var body = new StackPanel();
+        body.Children.Add(path);
+        if (tags.Children.Count > 0)
+        {
+            body.Children.Add(tags);
+        }
+
         var stack = new Grid();
         stack.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         stack.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         stack.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        Grid.SetRow(path, 1);
+        Grid.SetRow(body, 1);
         Grid.SetRow(tools, 2);
-        path.VerticalAlignment = VerticalAlignment.Top;
+        body.VerticalAlignment = VerticalAlignment.Top;
         stack.Children.Add(name);
-        stack.Children.Add(path);
+        stack.Children.Add(body);
         stack.Children.Add(tools);
         card.Child = stack;
         card.MouseLeftButtonDown += (_, _) => Select(captured);
         return card;
+    }
+
+    private static Border Badge(string text, string? tip = null) => new()
+    {
+        Margin = new Thickness(0, 0, 6, 4),
+        Padding = new Thickness(7, 1, 7, 1),
+        CornerRadius = new CornerRadius(999),
+        Background = BrushOf("#262626"),
+        BorderBrush = BrushOf("#3A3A3A"),
+        BorderThickness = new Thickness(1),
+        ToolTip = tip,
+        Child = new TextBlock { Text = text, FontSize = 11, Foreground = BrushOf("#A8A8A8") },
+    };
+
+    private void EditTarget(int index)
+    {
+        if (index < 0 || index >= _targets.Count)
+        {
+            return;
+        }
+
+        Select(index);
+        var previous = _targets[index];
+        var dialog = new TargetEditWindow(previous, creating: false, _remote) { Owner = this };
+        if (dialog.ShowDialog() != true || dialog.Result is null)
+        {
+            return;
+        }
+
+        _targets[index] = dialog.Result;
+        if (!PersistItem(index))
+        {
+            _targets[index] = previous;
+        }
+
+        BuildTargets();
     }
 
     private Button Link(string text, Action action)
@@ -364,7 +420,14 @@ public partial class DeployWindow : Window
             suffix++;
         }
 
-        _targets.Add(new DeployTarget(name, null, false, sort));
+        var draft = new DeployTarget(name, null, false, sort);
+        var dialog = new TargetEditWindow(draft, creating: true, _remote) { Owner = this };
+        if (dialog.ShowDialog() != true || dialog.Result is null)
+        {
+            return;
+        }
+
+        _targets.Add(dialog.Result);
         _selected = _targets.Count - 1;
         if (!PersistItem(_selected))
         {
@@ -731,7 +794,8 @@ public partial class DeployWindow : Window
                     Report,
                     null,
                     files,
-                    TerminalKind.Desktop));
+                    TerminalKind.Desktop,
+                    VersionRule: current.VersionRule));
             Lines = deployed;
             ShowLog(Lines);
             _deploying = false;

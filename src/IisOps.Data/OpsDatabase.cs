@@ -58,7 +58,8 @@ public sealed partial class OpsDatabase : IDeployPathStore, IDeploymentStore
                 item.Name,
                 item.Path,
                 item.Restart,
-                item.Sort))
+                item.Sort,
+                item.VersionRule))
             .ToArray());
     }
 
@@ -79,7 +80,7 @@ public sealed partial class OpsDatabase : IDeployPathStore, IDeploymentStore
         {
             return Use(db => db.DeployPaths.AsNoTracking()
                 .Where(item => item.Id == id)
-                .Select(item => new DeployItem(item.Id, item.SiteId, item.SiteName, item.Name, item.Path, item.Restart, item.Sort))
+                .Select(item => new DeployItem(item.Id, item.SiteId, item.SiteName, item.Name, item.Path, item.Restart, item.Sort, item.VersionRule))
                 .FirstOrDefault());
         }
     }
@@ -135,6 +136,7 @@ public sealed partial class OpsDatabase : IDeployPathStore, IDeploymentStore
                 row.Path = cleaned.Path;
                 row.Restart = cleaned.Restart;
                 row.Sort = cleaned.Sort;
+                row.VersionRule = cleaned.VersionRule;
                 db.SaveChanges();
                 return new TargetSave(row.Id, null);
             });
@@ -392,6 +394,7 @@ public sealed partial class OpsDatabase : IDeployPathStore, IDeploymentStore
                 try
                 {
                     EnsureColumn(connection, db, typeof(DeploymentRecord), "Terminal", "TEXT");
+                    EnsureColumn(connection, db, typeof(SiteDeployPath), "VersionRule", "TEXT");
                     EnsureColumn(connection, db, typeof(UserAccount), "IsBuiltIn", "INTEGER NOT NULL DEFAULT 0");
                     EnsureColumn(connection, db, typeof(UserAccount), "IsDisabled", "INTEGER NOT NULL DEFAULT 0");
                     EnsureColumn(connection, db, typeof(UserAccount), "CreatedBy", "TEXT");
@@ -400,6 +403,7 @@ public sealed partial class OpsDatabase : IDeployPathStore, IDeploymentStore
                     EnsureColumn(connection, db, typeof(UserAccount), "Language", "TEXT");
                     EnsureColumn(connection, db, typeof(UserAccount), "TimeZone", "TEXT");
                     EnsureKeepalive(connection, db);
+                    EnsureColumn(connection, db, typeof(KeepalivePinRow), "Via", "TEXT");
                 }
                 finally
                 {

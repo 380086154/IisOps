@@ -15,7 +15,8 @@ public sealed record DeployCall(
     IReadOnlyList<DeployFile>? Files = null,
     string? Terminal = null,
     long DeploymentId = 0,
-    bool AppendLog = false);
+    bool AppendLog = false,
+    string? VersionRule = null);
 
 public interface ISiteOperations
 {

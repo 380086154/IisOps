@@ -77,7 +77,7 @@ public sealed class RemoteSiteOperations : ISiteOperations
         try
         {
             var rows = Sync(() => _client.GetAsync<TargetRow[]>($"api/sites/{siteId.ToString(CultureInfo.InvariantCulture)}/targets", CancellationToken.None));
-            return rows.Select(row => new DeployTarget(row.Name ?? "", row.Path, row.Restart, row.Sort, row.Id)).ToArray();
+            return rows.Select(row => new DeployTarget(row.Name ?? "", row.Path, row.Restart, row.Sort, row.Id, row.VersionRule)).ToArray();
         }
         catch (RemoteException ex)
         {
@@ -88,7 +88,7 @@ public sealed class RemoteSiteOperations : ISiteOperations
 
     public TargetSave SaveTarget(long siteId, DeployTarget target)
     {
-        var body = new { name = target.Name, path = target.Path, restart = target.Restart, sort = target.Sort };
+        var body = new { name = target.Name, path = target.Path, restart = target.Restart, sort = target.Sort, versionRule = target.VersionRule };
         try
         {
             if (target.Id > 0)
@@ -137,11 +137,11 @@ public sealed class RemoteSiteOperations : ISiteOperations
         {
             return body.Sites
                 .Where(group => !string.Equals(group.Change, "deleted", StringComparison.Ordinal))
-                .SelectMany(group => (group.Paths ?? []).Select(row => new DeployItem(row.Id, group.SiteId, group.Site ?? "", row.Name ?? "", row.Path, row.Restart, row.Sort)))
+                .SelectMany(group => (group.Paths ?? []).Select(row => new DeployItem(row.Id, group.SiteId, group.Site ?? "", row.Name ?? "", row.Path, row.Restart, row.Sort, row.VersionRule)))
                 .ToArray();
         }
 
-        return body.Items?.Select(row => new DeployItem(row.Id, row.SiteId, row.Site ?? "", row.Name ?? "", row.Path, row.Restart, row.Sort)).ToArray() ?? [];
+        return body.Items?.Select(row => new DeployItem(row.Id, row.SiteId, row.Site ?? "", row.Name ?? "", row.Path, row.Restart, row.Sort, row.VersionRule)).ToArray() ?? [];
     }
 
     public async Task<IReadOnlyList<string>> DeployAsync(DeployCall call, CancellationToken cancellationToken = default)
@@ -480,9 +480,9 @@ public sealed class RemoteSiteOperations : ISiteOperations
 
     private sealed record PathGroup(long SiteId, string? Site, string? Change, PathEntry[]? Paths);
 
-    private sealed record PathEntry(long Id, string? Name, string? Path, bool Restart, int Sort);
+    private sealed record PathEntry(long Id, string? Name, string? Path, bool Restart, int Sort, string? VersionRule = null);
 
-    private sealed record PathItem(long Id, long SiteId, string? Site, string? Name, string? Path, bool Restart, int Sort);
+    private sealed record PathItem(long Id, long SiteId, string? Site, string? Name, string? Path, bool Restart, int Sort, string? VersionRule = null);
 
-    private sealed record TargetRow(long Id, string? Name, string? Path, bool Restart, int Sort);
+    private sealed record TargetRow(long Id, string? Name, string? Path, bool Restart, int Sort, string? VersionRule = null);
 }

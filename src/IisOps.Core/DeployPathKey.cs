@@ -8,9 +8,10 @@ public sealed record DeployItem(
     string Name,
     string? Path,
     bool Restart,
-    int Sort)
+    int Sort,
+    string? VersionRule = null)
 {
-    public DeployTarget Target => new(Name, string.IsNullOrWhiteSpace(Path) ? null : Path, Restart, Sort, Id);
+    public DeployTarget Target => new(Name, string.IsNullOrWhiteSpace(Path) ? null : Path, Restart, Sort, Id, VersionRule);
 }
 
 /// <summary>保存一条部署项的结果。Id 为 0 且 Error 有值时表示没有写入。</summary>

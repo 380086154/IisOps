@@ -1,6 +1,6 @@
 namespace IisOps.Core;
 
-public sealed record DeployTarget(string Name, string? Path, bool Restart, int Sort, long Id = 0);
+public sealed record DeployTarget(string Name, string? Path, bool Restart, int Sort, long Id = 0, string? VersionRule = null);
 
 /// <summary>
 /// 每个站点的部署项。默认是 _Frontend（不重启）和 _Backend（部署后重启）。
@@ -96,7 +96,7 @@ public static class DeployTargetRules
             return false;
         }
 
-        cleaned = new DeployTarget(name, Blank(target.Path), target.Restart, target.Sort);
+        cleaned = new DeployTarget(name, Blank(target.Path), target.Restart, target.Sort, target.Id, VersionBumpRules.NormalizeJson(target.VersionRule));
         error = "";
         return true;
     }

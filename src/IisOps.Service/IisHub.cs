@@ -120,6 +120,8 @@ public sealed class IisHub : Hub
 
     public KeepaliveBoard KeepaliveBoard() => _keepalive.Board();
 
+    public KeepaliveFeed ReadKeepalive(bool full, long since) => _keepalive.Feed(full, since);
+
     public void KeepaliveSetEnabled(bool enabled) => _keepalive.SetEnabled(enabled);
 
     public string? KeepaliveSetPaths(string[] paths) => _keepalive.SetPaths(paths ?? []);
@@ -140,6 +142,7 @@ public sealed class IisHub : Hub
             string destination;
             bool restart;
             string targetName;
+            string? versionRule = null;
             if (requested.Equals("path", StringComparison.OrdinalIgnoreCase))
             {
                 if (string.IsNullOrWhiteSpace(request.Destination))
@@ -164,6 +167,7 @@ public sealed class IisHub : Hub
                 destination = selected.Path;
                 restart = selected.Restart;
                 targetName = DeployTargetRules.Display(selected.Name);
+                versionRule = selected.VersionRule;
             }
 
             await _runtime.Sites.DeployAsync(
@@ -179,7 +183,8 @@ public sealed class IisHub : Hub
                     request.Actor,
                     request.Files,
                     request.Terminal,
-                    request.Id),
+                    request.Id,
+                    VersionRule: versionRule),
                 cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException)

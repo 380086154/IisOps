@@ -261,7 +261,8 @@ public sealed class IisRuntime : IDisposable
                 files,
                 terminal,
                 row.Id,
-                true),
+                true,
+                selected?.VersionRule),
             CancellationToken.None).ConfigureAwait(false);
         Invalidate();
         var ok = result.Any(line => line.Contains("部署完成", StringComparison.Ordinal) || line.Contains("配置文件已保留", StringComparison.Ordinal));

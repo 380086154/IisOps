@@ -87,6 +87,9 @@ public sealed class KeepalivePinRow
 
     public string? Probe { get; set; }
 
+    /// <summary>激活请求实际打到的地址：127.0.0.1 或本机 IP。为空时按 127.0.0.1 处理。</summary>
+    public string? Via { get; set; }
+
     public bool Identified { get; set; }
 
     public int? IntervalSeconds { get; set; }
@@ -112,6 +115,9 @@ public sealed class SiteDeployPath
     public int Sort { get; set; }
 
     public DateTimeOffset CreatedAt { get; set; }
+
+    /// <summary>自动更新版本号规则</summary>
+    public string? VersionRule { get; set; }
 }
 
 public sealed class DeploymentRecord

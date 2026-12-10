@@ -50,7 +50,7 @@ internal sealed class MemoryDeployPaths : IDeployPathStore
 
         if (index < 0)
         {
-            var created = new DeployItem(_nextId++, siteId, siteName, cleaned.Name, cleaned.Path, cleaned.Restart, cleaned.Sort);
+            var created = new DeployItem(_nextId++, siteId, siteName, cleaned.Name, cleaned.Path, cleaned.Restart, cleaned.Sort, cleaned.VersionRule);
             _items.Add(created);
             return new TargetSave(created.Id, null);
         }
@@ -63,6 +63,7 @@ internal sealed class MemoryDeployPaths : IDeployPathStore
             Path = cleaned.Path,
             Restart = cleaned.Restart,
             Sort = cleaned.Sort,
+            VersionRule = cleaned.VersionRule,
         };
         return new TargetSave(current.Id, null);
     }

@@ -81,7 +81,7 @@ function render() {
     const when = document.createElement("td");
     when.textContent = window.Iis ? Iis.formatRelative(item.createdAt) : item.createdAt;
     if (window.Iis) when.title = Iis.formatAbsolute(item.createdAt);
-    const cells = [item.siteName, item.target, "", item.fileCount, Number(item.seconds).toFixed(1) + "s", item.actor || "—"];
+    const cells = [item.siteName, item.target, "", item.fileCount, Number(item.seconds).toFixed(1) + "s", item.actor || "-"];
     row.append(when);
     cells.forEach((value, index) => {
       const cell = document.createElement("td");
@@ -102,7 +102,8 @@ function render() {
       event.preventDefault();
       const text = await fetch(`/api/deployments/${item.id}/log`);
       const archive = item.archive ? `\n\n${item.archive}` : "";
-      log.textContent = (text.ok ? await text.text() : t("deployments.noLog")) + archive;
+      const raw = (text.ok ? await text.text() : t("deployments.noLog")) + archive;
+      log.textContent = window.Iis ? Iis.formatLogText(raw) : raw;
       viewer.hidden = false;
     });
     const caret = document.createElement("a");
@@ -119,7 +120,8 @@ function render() {
       if (!await confirmBox(t("deployments.redeployConfirm", { site: item.siteName, target: item.target }))) return;
       const resultBody = await fetch(`/api/deployments/${item.id}/redeploy`, { method: "POST", headers: { "X-IisOps-Terminal": "Web" } });
       const body = await resultBody.json().catch(() => ({}));
-      log.textContent = (body.lines || [body.message || resultBody.statusText]).join("\n");
+      const raw = (body.lines || [body.message || resultBody.statusText]).join("\n");
+      log.textContent = window.Iis ? Iis.formatLogText(raw) : raw;
       viewer.hidden = false;
       load();
     });
@@ -134,6 +136,7 @@ function render() {
       const open = !menu.classList.contains("open");
       document.querySelectorAll(".menu").forEach((node) => node.classList.remove("open"));
       menu.classList.toggle("open", open);
+      if (open && window.Iis) Iis.placeMenu(menu, caret);
     });
     menu.append(again, download);
     action.append(view, caret, menu);
@@ -170,6 +173,12 @@ async function load() {
 
 document.addEventListener("click", (event) => {
   if (event.target.closest(".ops")) return;
+  document.querySelectorAll(".menu").forEach((node) => node.classList.remove("open"));
+});
+document.querySelector(".table-wrap").addEventListener("scroll", () => {
+  document.querySelectorAll(".menu").forEach((node) => node.classList.remove("open"));
+});
+window.addEventListener("resize", () => {
   document.querySelectorAll(".menu").forEach((node) => node.classList.remove("open"));
 });
 load();
