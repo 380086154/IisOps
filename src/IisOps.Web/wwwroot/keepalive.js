@@ -4,7 +4,10 @@ const empty = document.querySelector("#empty");
 const pathsDialog = document.querySelector("#paths-dialog");
 let board = null;
 let admin = false;
+let statuses = new Set();
 let pendingPaint = false;
+let revision = 0;
+let ready = false;
 
 function t(key, vars) {
   return window.Iis ? Iis.t(key, vars) : key;
@@ -83,11 +86,67 @@ async function savePaths(next) {
   load({ paths: true });
 }
 
+function lastKey(row) {
+  if (!row.last) return row.phase === "sending" ? "sending" : "none";
+  if (row.last.status == null) return "error";
+  return String(row.last.status);
+}
+
+function lastLabel(key) {
+  if (key === "none") return t("keepalive.statusNone");
+  if (key === "error") return t("keepalive.statusError");
+  if (key === "sending") return t("time.sending");
+  return key;
+}
+
+function lastChipClass(key) {
+  if (key === "none" || key === "sending") return "";
+  if (key === "error") return "bad";
+  const status = Number(key);
+  return status >= 200 && status < 300 ? "ok" : "bad";
+}
+
+function renderCounts() {
+  const counts = document.querySelector("#counts");
+  const source = board?.rows || [];
+  const keys = [];
+  source.forEach((row) => {
+    const key = lastKey(row);
+    if (!keys.includes(key)) keys.push(key);
+  });
+  keys.sort((left, right) => {
+    const a = Number(left);
+    const b = Number(right);
+    if (!Number.isNaN(a) && !Number.isNaN(b)) return a - b;
+    if (!Number.isNaN(a)) return -1;
+    if (!Number.isNaN(b)) return 1;
+    return left.localeCompare(right);
+  });
+  const entries = [["all", source.length], ...keys.map((key) => [key, source.filter((row) => lastKey(row) === key).length])];
+  counts.replaceChildren(...entries.map(([key, value]) => {
+    const node = document.createElement("button");
+    node.type = "button";
+    node.textContent = `${key === "all" ? t("count.Sites") : lastLabel(key)} ${value}`;
+    const tone = key === "all" ? "" : lastChipClass(key);
+    if (tone) node.classList.add(tone);
+    const picked = key === "all" ? statuses.size === 0 : statuses.has(key);
+    if (picked) node.classList.add("picked");
+    node.addEventListener("click", () => {
+      if (key === "all") statuses.clear();
+      else if (statuses.has(key)) statuses.delete(key);
+      else statuses.add(key);
+      render({ paths: false });
+    });
+    return node;
+  }));
+}
+
 function filteredRows() {
   const query = document.querySelector("#search").value.trim().toLowerCase();
-  const list = board?.rows || [];
-  if (!query) return list;
-  return list.filter((row) => `${row.siteName || ""} ${row.appPath || ""} ${row.url || ""} ${row.host || ""}`.toLowerCase().includes(query));
+  return (board?.rows || []).filter((row) => {
+    if (statuses.size && !statuses.has(lastKey(row))) return false;
+    return !query || `${row.siteName || ""} ${row.appPath || ""} ${row.url || ""} ${row.host || ""}`.toLowerCase().includes(query);
+  });
 }
 
 function nextText(row) {
@@ -124,13 +183,16 @@ function paintRows() {
     tr.dataset.key = rowKey(row);
     const name = document.createElement("td");
     name.textContent = row.appPath && row.appPath !== "/" ? `${row.siteName} ${row.appPath}` : row.siteName;
+    const state = document.createElement("td");
+    const statusKey = "count." + row.siteStatus;
+    state.textContent = row.siteStatus && window.Iis && Iis.has(statusKey) ? t(statusKey) : (row.siteStatus || "-");
+    if (row.siteStatus) state.className = row.siteStatus;
     const address = document.createElement("td");
     if (row.url) {
       address.textContent = row.url;
-      const via = document.createElement("div");
-      via.className = "muted";
-      via.textContent = row.host ? `${t("keepalive.via")} · ${row.host}` : t("keepalive.via");
-      address.append(via);
+    } else if (row.last && row.last.url) {
+      address.textContent = row.last.url;
+      address.className = "muted";
     } else {
       address.textContent = t("keepalive.identifying");
       address.className = "muted";
@@ -152,7 +214,7 @@ function paintRows() {
       last.className = row.last.ok && row.last.status >= 200 && row.last.status < 300 ? "ok" : "bad";
       if (row.last.body) last.title = row.last.body;
     } else {
-      last.textContent = "—";
+      last.textContent = "-";
     }
     const next = document.createElement("td");
     next.className = "countdown";
@@ -161,15 +223,18 @@ function paintRows() {
     const ops = document.createElement("td");
     ops.className = "ops";
     if (admin) {
+      const probe = document.createElement("a");
+      probe.href = "#";
+      probe.textContent = t("keepalive.probe");
+      probe.addEventListener("click", (event) => {
+        event.preventDefault();
+        act("/api/keepalive/probe", row);
+      });
       const caret = document.createElement("a");
       caret.href = "#";
       caret.textContent = "▾";
       const menu = document.createElement("div");
       menu.className = "menu";
-      const probe = document.createElement("button");
-      probe.type = "button";
-      probe.textContent = t("keepalive.probe");
-      probe.addEventListener("click", () => act("/api/keepalive/probe", row));
       const again = document.createElement("button");
       again.type = "button";
       again.textContent = t("keepalive.reidentify");
@@ -191,7 +256,7 @@ function paintRows() {
         load();
       });
       field.append(input);
-      menu.append(probe, again, field);
+      menu.append(again, field);
       caret.addEventListener("click", (event) => {
         event.preventDefault();
         event.stopPropagation();
@@ -200,9 +265,9 @@ function paintRows() {
         menu.classList.toggle("open", open);
         if (open) placeMenu(menu, caret);
       });
-      ops.append(caret, menu);
+      ops.append(probe, caret, menu);
     }
-    tr.append(name, address, interval, last, next, ops);
+    tr.append(name, state, address, interval, last, next, ops);
     return tr;
   }));
 }
@@ -233,6 +298,7 @@ function tickCountdowns() {
 function render(options = {}) {
   if (!board) return;
   paintStatus();
+  renderCounts();
   if (!pathsDialog.hidden && (options.paths || (options.paths !== false && !pathsEditing()))) renderPaths();
   if (blocked()) {
     pendingPaint = true;
@@ -249,12 +315,50 @@ async function act(url, row) {
   load();
 }
 
+function mergeRows(changes) {
+  const map = new Map((board.rows || []).map((row) => [rowKey(row), row]));
+  for (const item of changes) {
+    const row = item.row;
+    if (!row) continue;
+    const key = rowKey(row);
+    if (item.change === "deleted") map.delete(key);
+    else map.set(key, row);
+  }
+  board.rows = [...map.values()].sort((left, right) => {
+    const byName = String(left.siteName || "").localeCompare(String(right.siteName || ""), undefined, { sensitivity: "base" });
+    return byName !== 0 ? byName : String(left.appPath || "").localeCompare(String(right.appPath || ""), undefined, { sensitivity: "base" });
+  });
+}
+
 async function load(options = {}) {
-  const response = await fetch("/api/keepalive");
+  const complete = !!options.full || !ready;
+  const response = await fetch(complete ? "/api/keepalive?full=true" : `/api/keepalive?since=${revision}`);
   if (!response.ok) return;
-  board = await response.json();
-  if (window.Iis) Iis.noteServer(board.serverNow);
-  render(options);
+  const data = await response.json();
+  if (window.Iis && data.serverNow) Iis.noteServer(data.serverNow);
+  const changes = data.rows || [];
+  const enabledChanged = !board || board.enabled !== data.enabled;
+  const pathsChanged = Array.isArray(data.paths);
+  if (data.full || !ready) {
+    board = {
+      enabled: !!data.enabled,
+      defaultIntervalSeconds: data.defaultIntervalSeconds,
+      serverNow: data.serverNow,
+      paths: data.paths || [],
+      rows: changes.filter((item) => item.change !== "deleted").map((item) => item.row),
+    };
+    ready = true;
+  } else {
+    board.enabled = !!data.enabled;
+    board.defaultIntervalSeconds = data.defaultIntervalSeconds;
+    board.serverNow = data.serverNow;
+    if (pathsChanged) board.paths = data.paths;
+    if (changes.length) mergeRows(changes);
+  }
+  if (data.revision != null) revision = data.revision;
+  if (data.full || enabledChanged || pathsChanged || changes.length) {
+    render(options);
+  }
 }
 
 document.querySelector("#enabled").addEventListener("change", async (event) => {
