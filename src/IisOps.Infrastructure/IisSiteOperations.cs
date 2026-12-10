@@ -483,6 +483,11 @@ public sealed class IisSiteOperations : ISiteOperations
 
                 fileCount = written.Count;
                 succeeded = written.Count > 0 || package.Skipped.Count > 0;
+                if (written.Count > 0)
+                {
+                    ApplyVersionBump(call, written, (text, replace) => Emit(text, replace));
+                }
+
                 Emit(written.Count == 0 && package.Skipped.Count > 0
                     ? "没有需要覆盖的文件，配置文件已保留。"
                     : $"部署完成，共覆盖 {written.Count.ToString(CultureInfo.InvariantCulture)} 个文件。");
@@ -737,7 +742,7 @@ public sealed class IisSiteOperations : ISiteOperations
             return (false, 0);
         }
 
-        var written = 0;
+        var writtenFiles = new List<string>();
         try
         {
             foreach (var file in files)
@@ -758,11 +763,16 @@ public sealed class IisSiteOperations : ISiteOperations
                 cancellationToken.ThrowIfCancellationRequested();
                 File.Copy(file.SourcePath, destinationFile, overwrite: true);
                 emit($"覆盖文件：{safe}", false);
-                written++;
+                writtenFiles.Add(safe);
             }
 
-            emit($"部署完成，共覆盖 {written.ToString(CultureInfo.InvariantCulture)} 个文件。", false);
-            _log.Write("Information", "Deploy", $"完成 文件数={written.ToString(CultureInfo.InvariantCulture)}");
+            if (writtenFiles.Count > 0)
+            {
+                ApplyVersionBump(call, writtenFiles, emit);
+            }
+
+            emit($"部署完成，共覆盖 {writtenFiles.Count.ToString(CultureInfo.InvariantCulture)} 个文件。", false);
+            _log.Write("Information", "Deploy", $"完成 文件数={writtenFiles.Count.ToString(CultureInfo.InvariantCulture)}");
         }
         catch (OperationCanceledException)
         {
@@ -788,7 +798,7 @@ public sealed class IisSiteOperations : ISiteOperations
                 }
             }
 
-            return (false, written);
+            return (false, writtenFiles.Count);
         }
 
         if (restart)
@@ -801,11 +811,38 @@ public sealed class IisSiteOperations : ISiteOperations
 
             if (!started.Ok)
             {
-                return (false, written);
+                return (false, writtenFiles.Count);
             }
         }
 
-        return (true, written);
+        return (true, writtenFiles.Count);
+    }
+
+    private static void ApplyVersionBump(DeployCall call, IReadOnlyList<string> writtenFiles, Action<string, bool> emit)
+    {
+        var rule = VersionBumpRules.Parse(call.VersionRule);
+        if (rule is null || rule.Items.Count == 0)
+        {
+            return;
+        }
+
+        var outcome = VersionBumpEngine.ApplyFile(call.Destination, rule, writtenFiles, DateOnly.FromDateTime(DateTime.Now));
+        if (!string.IsNullOrEmpty(outcome.Warning))
+        {
+            emit(outcome.Warning, false);
+            return;
+        }
+
+        if (outcome.Changes.Count == 0)
+        {
+            return;
+        }
+
+        emit($"更新版本号：{outcome.FilePath}", false);
+        foreach (var change in outcome.Changes)
+        {
+            emit($"{change.Label} {change.From} -> {change.To}", false);
+        }
     }
 
     private bool WaitUntilStopped(string siteName, TimeSpan limit)

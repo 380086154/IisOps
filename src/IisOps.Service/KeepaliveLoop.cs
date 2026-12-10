@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Http;
+using System.Net.NetworkInformation;
 using System.Net.Security;
 using System.Net.Sockets;
 using IisOps.Core;
@@ -24,8 +25,14 @@ public sealed class KeepaliveLoop : IDisposable
     private readonly object _gate = new();
     private HttpClient? _http;
     private KeepaliveBoard _board = new(true, KeepaliveRules.DefaultIntervalSeconds, DateTimeOffset.UtcNow, [], []);
+    private readonly Dictionary<string, ChangeEntry<KeepaliveRow>> _entries = new(StringComparer.Ordinal);
+    private string _metaFingerprint = "";
+    private long _metaRevision;
+    private long _revision;
     private Task? _loop;
     private int _disposed;
+    private string[] _localAddresses = [];
+    private DateTimeOffset _localAddressesAt = DateTimeOffset.MinValue;
 
     public KeepaliveLoop(IisRuntime runtime, OpsDatabase database, FileLog log)
     {
@@ -49,6 +56,40 @@ public sealed class KeepaliveLoop : IDisposable
         lock (_gate)
         {
             return _board with { ServerNow = DateTimeOffset.UtcNow };
+        }
+    }
+
+    public KeepaliveFeed Feed(bool full, long since)
+    {
+        lock (_gate)
+        {
+            var rows = new List<KeepaliveChangeRow>();
+            foreach (var entry in _entries.Values
+                .OrderBy(item => item.Value.SiteName, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(item => item.Value.AppPath, StringComparer.OrdinalIgnoreCase))
+            {
+                if (full)
+                {
+                    if (entry.Kind != ChangeKind.Deleted)
+                    {
+                        rows.Add(new KeepaliveChangeRow(ChangeKind.Current, entry.Revision, entry.Value));
+                    }
+                }
+                else if (entry.Revision > since)
+                {
+                    rows.Add(new KeepaliveChangeRow(entry.Kind, entry.Revision, entry.Value));
+                }
+            }
+
+            var paths = full || _metaRevision > since ? _board.Paths : null;
+            return new KeepaliveFeed(
+                _revision,
+                full,
+                _board.Enabled,
+                _board.DefaultIntervalSeconds,
+                DateTimeOffset.UtcNow,
+                paths,
+                rows);
         }
     }
 
@@ -171,8 +212,9 @@ public sealed class KeepaliveLoop : IDisposable
                         sending = true;
                     }
 
+                    var via = string.IsNullOrEmpty(choice.Value.Host) ? pin.Via : null;
                     var url = pin.Identified
-                        ? KeepaliveRules.Address(choice.Value, KeepaliveRules.JoinPath(appPath, pin.Probe ?? "/")).ToString()
+                        ? KeepaliveRules.Address(choice.Value, KeepaliveRules.JoinPath(appPath, pin.Probe ?? "/"), via).ToString()
                         : null;
                     _last.TryGetValue(key, out var last);
                     rows.Add(new KeepaliveRow(
@@ -180,6 +222,7 @@ public sealed class KeepaliveLoop : IDisposable
                         site.Name,
                         appPath,
                         app.PoolName,
+                        app.Status.ToString(),
                         url,
                         choice.Value.Host,
                         pin.Identified,
@@ -197,6 +240,7 @@ public sealed class KeepaliveLoop : IDisposable
         lock (_gate)
         {
             _board = new KeepaliveBoard(saved.Enabled, saved.IntervalSeconds, now, saved.Paths, rows);
+            PublishDiffLocked(saved.Enabled, saved.IntervalSeconds, saved.Paths, rows);
         }
 
         foreach (var attempt in launch)
@@ -236,40 +280,38 @@ public sealed class KeepaliveLoop : IDisposable
                 foreach (var host in KeepaliveRules.HostAttempts(attempt.Choice.Host, LocalAddresses()))
                 {
                     var via = string.IsNullOrEmpty(attempt.Choice.Host) ? host : null;
-            foreach (var probe in probes)
-            {
+                    foreach (var probe in probes)
+                    {
                         var (observation, hit) = await RequestAsync(attempt, probe, via, getIfNotMatched: true).ConfigureAwait(false);
                         last = observation;
                         if (!hit)
-                {
+                        {
                             continue;
-                }
+                        }
 
                         chosenProbe = string.IsNullOrWhiteSpace(probe) ? "/" : probe;
                         chosenVia = via;
                         matched = true;
-                    break;
-                }
+                        break;
+                    }
 
                     if (matched)
-                {
-                    chosen = "/";
-                    break;
+                    {
+                        break;
+                    }
                 }
             }
-            }
 
-            chosen ??= "/";
             var finished = DateTimeOffset.UtcNow;
             if (matched)
             {
-            _database.SaveKeepalivePin(attempt.Pin with
-            {
+                _database.SaveKeepalivePin(attempt.Pin with
+                {
                     Probe = chosenProbe,
                     Via = chosenVia,
-                Identified = true,
-                NextDue = finished.AddSeconds(attempt.EffectiveSeconds),
-            });
+                    Identified = true,
+                    NextDue = finished.AddSeconds(attempt.EffectiveSeconds),
+                });
             }
             else
             {

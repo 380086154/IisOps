@@ -90,6 +90,7 @@ public static class OpsEndpoints
                         path = item.Path,
                         restart = item.Restart,
                         sort = item.Sort,
+                        versionRule = item.VersionRule,
                     }),
                 }),
             });
@@ -246,9 +247,9 @@ public static class OpsEndpoints
         app.MapGet("/api/sites/{name}/id", async (string name, CancellationToken ct) =>
             Results.Json(new { id = await service.SiteIdAsync(name, ct) }));
         app.MapGet("/api/sites/{siteId:long}/targets", async (long siteId, CancellationToken ct) =>
-            Results.Json((await service.TargetsAsync(siteId, ct)).Select(target => new { id = target.Id, name = target.Name, path = target.Path, restart = target.Restart, sort = target.Sort })));
+            Results.Json((await service.TargetsAsync(siteId, ct)).Select(target => new { id = target.Id, name = target.Name, path = target.Path, restart = target.Restart, sort = target.Sort, versionRule = target.VersionRule })));
         app.MapPost("/api/sites/{siteId:long}/targets", async (long siteId, TargetBody body, HttpContext http, CancellationToken ct) =>
-            TargetResult(await service.SaveTargetAsync(siteId, new DeployTarget(body.Name ?? "", body.Path, body.Restart, body.Sort), Actor(http), ct)));
+            TargetResult(await service.SaveTargetAsync(siteId, new DeployTarget(body.Name ?? "", body.Path, body.Restart, body.Sort, 0, body.VersionRule), Actor(http), ct)));
         app.MapPut("/api/targets/sort", async (TargetOrder[] body, HttpContext http, CancellationToken ct) =>
         {
             var error = await service.ReorderTargetsAsync(body, Actor(http), ct);
@@ -257,7 +258,7 @@ public static class OpsEndpoints
                 : Results.Json(new { message = error }, statusCode: StatusCodes.Status400BadRequest);
         });
         app.MapPut("/api/targets/{id:long}", async (long id, TargetBody body, HttpContext http, CancellationToken ct) =>
-            TargetResult(await service.SaveTargetAsync(0, new DeployTarget(body.Name ?? "", body.Path, body.Restart, body.Sort, id), Actor(http), ct)));
+            TargetResult(await service.SaveTargetAsync(0, new DeployTarget(body.Name ?? "", body.Path, body.Restart, body.Sort, id, body.VersionRule), Actor(http), ct)));
         app.MapDelete("/api/targets/{id:long}", async (long id, HttpContext http, CancellationToken ct) =>
             await service.DeleteTargetAsync(id, Actor(http), ct)
                 ? Results.Ok()
@@ -453,7 +454,11 @@ public static class OpsEndpoints
             var row = await service.FindDeploymentAsync(id, ct);
             return row is null ? Results.NotFound() : PackageFiles.Download(row);
         });
-        app.MapGet("/api/keepalive", async (CancellationToken ct) => Results.Json(await service.KeepaliveAsync(ct)));
+        app.MapGet("/api/keepalive", async (bool? full, long? since, CancellationToken ct) =>
+        {
+            var complete = full == true || since is null;
+            return Results.Json(await service.ReadKeepaliveAsync(complete, since ?? 0, ct));
+        });
         app.MapPost("/api/keepalive/enabled", async (ToggleBody body, HttpContext http, CancellationToken ct) =>
         {
             if (!IsAdmin(http))

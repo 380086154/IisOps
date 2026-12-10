@@ -26,4 +26,4 @@ public sealed record UploadBody(string? FileName, long Size, string? BatchId = n
 
 public sealed record DeployPathBody(bool Frontend, string? Path);
 
-public sealed record TargetBody(string? Name, string? Path, bool Restart, int Sort);
+public sealed record TargetBody(string? Name, string? Path, bool Restart, int Sort, string? VersionRule = null);
