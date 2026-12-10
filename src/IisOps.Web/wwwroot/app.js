@@ -29,6 +29,8 @@ const deploy = {
   files: [],
   fromFolder: false,
   lines: [],
+  editingIndex: -1,
+  versionItems: [],
 };
 
 const rows = document.querySelector("#rows");
@@ -63,7 +65,7 @@ document.addEventListener("iis-lang", () => {
 });
 
 function formatStarted(value) {
-  if (!value || value === "—") return "—";
+  if (!value || value === "-") return "-";
   return String(value).split(", ").map((part) => formatTime(part.trim())).join(", ");
 }
 
@@ -91,6 +93,11 @@ document.addEventListener("keydown", (event) => {
     drawer.hidden = true;
     return;
   }
+  const targetEditor = document.querySelector("#target-editor");
+  if (targetEditor && !targetEditor.hidden) {
+    targetEditor.hidden = true;
+    return;
+  }
   const dialog = document.querySelector("#deploy-dialog");
   if (!dialog.hidden && !state.deploying) dialog.hidden = true;
 });
@@ -100,6 +107,22 @@ document.querySelector("#pending-close").addEventListener("click", () => { docum
 document.querySelector("#deploy-close").addEventListener("click", closeDeploy);
 document.querySelector("#deploy-cancel").addEventListener("click", closeDeploy);
 document.querySelector("#target-add").addEventListener("click", addTarget);
+document.querySelector("#target-editor-close").addEventListener("click", closeTargetEditor);
+document.querySelector("#target-editor-cancel").addEventListener("click", closeTargetEditor);
+document.querySelector("#target-editor-save").addEventListener("click", saveTargetEditor);
+document.querySelector("#target-edit-version-add").addEventListener("click", () => {
+  deploy.versionItems.push({ target: "", always: true });
+  renderVersionItems();
+});
+document.querySelector("#target-edit-version-file").addEventListener("input", (event) => {
+  if (event.target.value.trim() && deploy.versionItems.length === 0) {
+    deploy.versionItems = [
+      { target: ".css", always: false },
+      { target: ".js", always: false },
+    ];
+    renderVersionItems();
+  }
+});
 document.querySelector("#deploy-go").addEventListener("click", confirmDeploy);
 document.querySelector("#pick-files").addEventListener("click", () => document.querySelector("#file-input").click());
 document.querySelector("#pick-folder").addEventListener("click", () => document.querySelector("#folder-input").click());
@@ -208,7 +231,7 @@ function paintMeta() {
   if (selectionInside(meta)) return;
   const time = state.clockMs != null ? formatTime(new Date(state.clockMs).toISOString()) : formatTime(state.collectedAt);
   const extra = [state.stale ? t("sites.stale") : "", state.errorText || ""].filter(Boolean).join(" · ");
-  const head = [state.serverName, time].filter((part) => part && part !== "—").join(" · ");
+  const head = [state.serverName, time].filter((part) => part && part !== "-").join(" · ");
   const next = head ? (extra ? `${head} · ${extra}` : head) : (state.errorText || t("sites.noSnapshot"));
   if (meta.textContent !== next) meta.textContent = next;
 }
@@ -276,7 +299,7 @@ function render() {
     const cells = columns.map((key) => {
       const cell = document.createElement("td");
       cell.dataset.field = key;
-      cell.textContent = key === "startedAt" ? formatStarted(site[key]) : key === "uptime" ? liveUptime(site) : key === "status" ? t("count." + site.status, {}) || site.status : (site[key] ?? "—");
+      cell.textContent = key === "startedAt" ? formatStarted(site[key]) : key === "uptime" ? liveUptime(site) : key === "status" ? t("count." + site.status, {}) || site.status : (site[key] ?? "-");
       if (key === "status") cell.className = site.status;
       if (key === "startedAt" && site[key] && window.Iis) cell.title = formatStarted(site[key]);
       return cell;
@@ -398,14 +421,14 @@ function splitButton(label, action, items) {
 }
 
 function detailText(site) {
-  const apps = (site.applications || []).map((app) => `${app.path} ${app.poolName} ${t("count." + app.status) || app.status}`).join("\n");
-  const bindings = site.bindings ? site.bindings.map((binding) => `${binding.protocol} ${binding.information}`).join("\n") : t("deploy.bindingsUnread");
-  const workers = (site.workers || []).map((worker) => `PID ${worker.processId} ${worker.uptime} ${worker.memory} ${t("deploy.private")} ${worker.privateMemory}`).join("\n");
+  const apps = (site.applications || []).map((app) => `  ${app.path}  ${app.poolName}  ${t("count." + app.status) || app.status}`).join("\n");
+  const bindings = site.bindings ? site.bindings.map((binding) => `  ${binding.protocol}  ${binding.information}`).join("\n") : `  ${t("deploy.bindingsUnread")}`;
+  const workers = (site.workers || []).map((worker) => `  PID ${worker.processId}  ${worker.uptime}  ${worker.memory}  ${t("deploy.private")} ${worker.privateMemory}`).join("\n");
   const matches = state.paths.filter((item) => item.siteId === site.id).sort((left, right) => left.sort - right.sort);
   const paths = matches.length === 0
-    ? t("deploy.unset")
-    : matches.map((target) => `${displayName(target.name)} ${target.path || t("deploy.unset")}${target.restart ? " " + t("deploy.restartAfter") : ""}`).join("\n");
-  return `${t("deploy.apps")}\n${apps || "—"}\n\n${t("deploy.bindings")}\n${bindings}\n\n${t("deploy.workers")}\n${workers || "—"}\n\n${t("deploy.paths")}\n${paths}`;
+    ? `  ${t("deploy.unset")}`
+    : matches.map((target) => `  ${displayName(target.name)}  ${target.path || t("deploy.unset")}${target.restart ? "  " + t("deploy.restartAfter") : ""}`).join("\n");
+  return `${t("deploy.apps")}\n${apps || "  -"}\n\n${t("deploy.bindings")}\n${bindings}\n\n${t("deploy.workers")}\n${workers || "  -"}\n\n${t("deploy.paths")}\n${paths}`;
 }
 
 function applyPaths(payload) {
@@ -454,7 +477,7 @@ function t(key, vars) {
 }
 
 function formatTime(value) {
-  if (!value) return "—";
+  if (!value) return "-";
   return window.Iis ? Iis.formatAbsolute(value) : value;
 }
 
@@ -513,10 +536,15 @@ function showPending(text, keepLog) {
   document.querySelector("#pending").hidden = false;
 }
 
+function formatLog(text) {
+  if (!text) return text;
+  return window.Iis ? Iis.formatLogText(text) : text;
+}
+
 function showActionResult(title, text) {
   document.querySelector("#pending-text").textContent = title;
   const log = document.querySelector("#action-log");
-  log.textContent = text || "";
+  log.textContent = formatLog(text) || "";
   log.hidden = !text;
   document.querySelector("#pending-footer").hidden = false;
   document.querySelector("#pending").hidden = false;
@@ -617,7 +645,7 @@ async function showLatestLog(site) {
   const item = await found.json().catch(() => ({}));
   const text = await api(`/api/deployments/${item.id}/log`);
   const archive = item.archive ? `\n\n${item.archive}` : "";
-  pre.textContent = (text.ok ? await text.text() : t("deployments.noLog")) + archive;
+  pre.textContent = formatLog((text.ok ? await text.text() : t("deployments.noLog")) + archive);
 }
 
 function openViewer(title, text) {
@@ -654,58 +682,186 @@ function closeDeploy() {
   document.querySelector("#deploy-dialog").hidden = true;
 }
 
+function parseVersionRule(raw) {
+  if (!raw) return null;
+  try {
+    const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
+    if (!parsed || !parsed.file || !String(parsed.file).trim()) return null;
+    const items = Array.isArray(parsed.items)
+      ? parsed.items
+          .filter((item) => item && String(item.target || "").trim())
+          .map((item) => ({ target: String(item.target).trim(), always: !!item.always }))
+      : [];
+    return { file: String(parsed.file).trim(), items };
+  } catch {
+    return null;
+  }
+}
+
 function renderTargets() {
   const host = document.querySelector("#deploy-targets");
   host.replaceChildren(...deploy.targets.map((target, index) => {
     const card = document.createElement("div");
     card.className = `target-card${index === deploy.selected ? " selected" : ""}`;
     card.addEventListener("click", () => { deploy.selected = index; renderTargets(); });
-    const name = document.createElement("input");
-    name.value = target.name;
-    name.addEventListener("click", (event) => event.stopPropagation());
-    name.addEventListener("change", () => saveTarget(index, { name: name.value.trim() }));
-    const path = document.createElement("input");
-    path.value = target.path || "";
-    path.placeholder = t("deploy.serverPath");
-    path.addEventListener("click", (event) => event.stopPropagation());
-    path.addEventListener("change", () => saveTarget(index, { path: path.value.trim() }));
+
+    const name = document.createElement("div");
+    name.className = "target-name";
+    name.textContent = displayName(target.name);
+    name.title = target.name;
+
+    const path = document.createElement("div");
+    path.className = "target-path";
+    path.textContent = target.path || t("deploy.unset");
+
+    const tags = document.createElement("div");
+    tags.className = "target-tags";
+    if (target.restart === true) {
+      const tag = document.createElement("span");
+      tag.className = "target-tag";
+      tag.textContent = t("deploy.restartAfter");
+      tags.append(tag);
+    }
+    const rule = parseVersionRule(target.versionRule);
+    if (rule) {
+      const tag = document.createElement("span");
+      tag.className = "target-tag";
+      tag.textContent = t("deploy.versionBump");
+      tag.title = rule.file;
+      tags.append(tag);
+    }
+
     const tools = document.createElement("div");
     tools.className = "target-tools";
-    const links = document.createElement("span");
-    links.className = "links";
-    links.append(mini(t("deploy.moveLeft"), () => moveTarget(index, -1)), mini(t("deploy.moveRight"), () => moveTarget(index, 1)), mini(t("deploy.delete"), () => removeTarget(index)));
-    const restart = document.createElement("label");
-    restart.className = "restart";
-    const box = document.createElement("input");
-    box.type = "checkbox";
-    box.checked = target.restart === true;
-    box.addEventListener("click", (event) => event.stopPropagation());
-    box.addEventListener("change", () => saveTarget(index, { restart: box.checked }));
-    restart.append(box, document.createTextNode(" " + t("deploy.restartAfter")));
-    restart.addEventListener("click", (event) => event.stopPropagation());
-    tools.append(links, restart);
-    card.append(name, path, tools);
+    tools.addEventListener("click", (event) => event.stopPropagation());
+    const menuItems = [
+      { label: t("deploy.moveLeft"), disabled: index === 0, action: () => moveTarget(index, -1) },
+      { label: t("deploy.moveRight"), disabled: index === deploy.targets.length - 1, action: () => moveTarget(index, 1) },
+      { label: t("deploy.delete"), disabled: deploy.targets.length <= 1, action: () => removeTarget(index) },
+    ];
+    tools.append(splitButton(t("deploy.edit"), () => openTargetEditor(index), menuItems));
+
+    card.append(name, path);
+    if (tags.childElementCount > 0) card.append(tags);
+    card.append(tools);
     return card;
   }));
 }
 
-function mini(label, action) {
-  const link = document.createElement("a");
-  link.href = "#";
-  link.textContent = label;
-  link.addEventListener("click", (event) => {
-    event.preventDefault();
-    event.stopPropagation();
-    action();
-  });
-  return link;
+function openTargetEditor(index) {
+  deploy.editingIndex = index;
+  const creating = index < 0;
+  let target;
+  if (creating) {
+    let name = "_Item";
+    let suffix = 2;
+    while (deploy.targets.some((item) => displayName(item.name).toLowerCase() === displayName(name).toLowerCase())) {
+      name = `_Item${suffix}`;
+      suffix += 1;
+    }
+    const sort = deploy.targets.reduce((max, item) => Math.max(max, item.sort || 0), -1) + 1;
+    target = { id: 0, name, path: "", restart: false, sort, versionRule: null, stored: false };
+  } else {
+    target = deploy.targets[index];
+  }
+
+  document.querySelector("#target-editor-title").textContent = creating ? t("deploy.addTitle") : t("deploy.editTitle");
+  document.querySelector("#target-edit-name").value = target.name || "";
+  document.querySelector("#target-edit-path").value = target.path || "";
+  document.querySelector("#target-edit-restart").checked = target.restart === true;
+  const rule = parseVersionRule(target.versionRule);
+  document.querySelector("#target-edit-version-file").value = rule ? rule.file : "";
+  deploy.versionItems = rule ? rule.items.map((item) => ({ ...item })) : [];
+  renderVersionItems();
+  const error = document.querySelector("#target-editor-error");
+  error.hidden = true;
+  error.textContent = "";
+  document.querySelector("#target-editor").hidden = false;
+  document.querySelector("#target-edit-name").focus();
 }
 
-async function saveTarget(index, patch) {
-  const previous = deploy.targets[index];
-  deploy.targets[index] = { ...previous, ...patch };
-  const ok = await persistOne(deploy.targets[index]);
-  if (!ok) deploy.targets[index] = previous;
+function closeTargetEditor() {
+  document.querySelector("#target-editor").hidden = true;
+}
+
+function renderVersionItems() {
+  const host = document.querySelector("#target-edit-version-items");
+  host.replaceChildren(...deploy.versionItems.map((item, index) => {
+    const row = document.createElement("div");
+    row.className = "version-row";
+    const input = document.createElement("input");
+    input.type = "text";
+    input.value = item.target || "";
+    input.placeholder = t("deploy.versionTargetPlaceholder");
+    input.addEventListener("input", () => {
+      item.target = input.value;
+    });
+    const alwaysLabel = document.createElement("label");
+    alwaysLabel.className = "check";
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.checked = !!item.always;
+    box.addEventListener("change", () => {
+      item.always = box.checked;
+    });
+    alwaysLabel.append(box, document.createTextNode(" " + t("deploy.versionAlways")));
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "ghost";
+    remove.textContent = t("common.delete");
+    remove.addEventListener("click", () => {
+      deploy.versionItems.splice(index, 1);
+      renderVersionItems();
+    });
+    row.append(input, alwaysLabel, remove);
+    return row;
+  }));
+}
+
+async function saveTargetEditor() {
+  const errorNode = document.querySelector("#target-editor-error");
+  errorNode.hidden = true;
+  errorNode.textContent = "";
+
+  const name = document.querySelector("#target-edit-name").value.trim();
+  const path = document.querySelector("#target-edit-path").value.trim();
+  const restart = document.querySelector("#target-edit-restart").checked;
+  const versionFile = document.querySelector("#target-edit-version-file").value.trim();
+  let versionRule = null;
+  if (versionFile) {
+    const cleanedItems = [];
+    const seen = new Set();
+    for (const item of deploy.versionItems) {
+      const targetName = String(item.target || "").trim();
+      if (!targetName || seen.has(targetName.toLowerCase())) continue;
+      seen.add(targetName.toLowerCase());
+      cleanedItems.push({ target: targetName, always: !!item.always });
+    }
+    versionRule = JSON.stringify({ file: versionFile, items: cleanedItems });
+  }
+
+  const creating = deploy.editingIndex < 0;
+  const sort = creating
+    ? deploy.targets.reduce((max, item) => Math.max(max, item.sort || 0), -1) + 1
+    : (deploy.targets[deploy.editingIndex].sort || 0);
+  const candidate = creating
+    ? { id: 0, name, path, restart, sort, versionRule, stored: false }
+    : { ...deploy.targets[deploy.editingIndex], name, path, restart, versionRule };
+
+  const result = await persistOne(candidate);
+  if (!result.ok) {
+    errorNode.hidden = false;
+    errorNode.textContent = result.error || "";
+    return;
+  }
+
+  if (creating) {
+    deploy.targets.push(candidate);
+    deploy.selected = deploy.targets.length - 1;
+  } else {
+    deploy.targets[deploy.editingIndex] = candidate;
+  }
+  closeTargetEditor();
   renderTargets();
 }
 
@@ -764,19 +920,7 @@ async function removeTarget(index) {
 }
 
 async function addTarget() {
-  let name = "_Item";
-  let suffix = 2;
-  while (deploy.targets.some((item) => displayName(item.name).toLowerCase() === displayName(name).toLowerCase())) {
-    name = `_Item${suffix}`;
-    suffix += 1;
-  }
-  const sort = deploy.targets.reduce((max, item) => Math.max(max, item.sort || 0), -1) + 1;
-  const target = { id: 0, name, path: "", restart: false, sort, stored: false };
-  deploy.targets.push(target);
-  deploy.selected = deploy.targets.length - 1;
-  const ok = await persistOne(target);
-  if (!ok) deploy.targets.pop();
-  renderTargets();
+  openTargetEditor(-1);
 }
 
 async function persistOne(target) {
@@ -788,18 +932,20 @@ async function persistOne(target) {
       path: target.path || null,
       restart: target.restart === true,
       sort: target.sort || 0,
+      versionRule: target.versionRule || null,
     }),
   });
   const body = await response.json().catch(() => ({}));
   if (!response.ok) {
-    note(body.message || response.statusText);
-    return false;
+    const error = body.message || response.statusText;
+    note(error);
+    return { ok: false, error };
   }
   if (body.id) target.id = body.id;
   target.stored = true;
   await refreshPaths();
   render();
-  return true;
+  return { ok: true };
 }
 
 async function refreshPaths() {
@@ -908,8 +1054,9 @@ function formatSize(bytes) {
 }
 
 function note(line, replace) {
-  if (replace && deploy.lines.length) deploy.lines[deploy.lines.length - 1] = line;
-  else deploy.lines.push(line);
+  const formatted = formatLog(line);
+  if (replace && deploy.lines.length) deploy.lines[deploy.lines.length - 1] = formatted;
+  else deploy.lines.push(formatted);
   const text = deploy.lines.join("\n");
   const pending = document.querySelector("#pending");
   if (!pending.hidden) {
@@ -1073,14 +1220,14 @@ function formatElapsed(ms) {
 }
 
 function liveUptime(site) {
-  if (site.status !== "Running") return site.uptime || "—";
+  if (site.status !== "Running") return site.uptime || "-";
   const starts = String(site.startedAt || "").split(", ").map((part) => part.trim()).filter(Boolean);
-  if (!starts.length || starts.every((part) => part === "—")) return site.uptime || "—";
+  if (!starts.length || starts.every((part) => part === "-")) return site.uptime || "-";
   const nowMs = window.Iis ? Iis.now() : Date.now();
   return starts.map((part) => {
-    if (part === "—") return "—";
+    if (part === "-") return "-";
     const parsed = Date.parse(part.includes("T") ? part : part.replace(" ", "T"));
-    if (Number.isNaN(parsed)) return "—";
+    if (Number.isNaN(parsed)) return "-";
     return formatElapsed(nowMs - parsed);
   }).join(", ");
 }

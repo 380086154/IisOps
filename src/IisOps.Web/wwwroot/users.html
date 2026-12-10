@@ -20,8 +20,10 @@
   </header>
   <main class="page">
     <div class="page-head">
-      <h1 data-i18n="nav.users">用户</h1>
-      <button id="create" type="button" class="primary" data-i18n="users.create">新建用户</button>
+      <input id="search" class="search" type="search" data-i18n-placeholder="users.search" placeholder="搜索用户" />
+      <div class="head-actions">
+        <button id="create" type="button" class="primary" data-i18n="users.create">创建用户</button>
+      </div>
     </div>
     <p id="notice" class="warn" hidden></p>
     <div class="table-wrap">
@@ -46,12 +48,35 @@
       <header><strong id="editor-title"></strong><button type="button" class="ghost" id="editor-x">✕</button></header>
       <form id="editor-form" class="body">
         <label><span data-i18n="users.email">邮箱</span><input name="email" type="email" required /></label>
-        <label><span data-i18n="users.password">密码</span><input name="password" type="password" minlength="8" required /></label>
+        <label><span data-i18n="users.password">密码</span><span class="secret"><input name="password" type="password" minlength="8" required autocomplete="new-password" /><button type="button" class="ghost" data-toggle-secret data-i18n="users.passwordShow">显示</button></span></label>
         <label class="check"><input name="admin" type="checkbox" /> <span data-i18n="users.admin">管理员</span></label>
         <p id="editor-error" class="warn" hidden></p>
         <footer>
           <button type="button" id="editor-cancel" data-i18n="common.cancel">取消</button>
           <button type="submit" class="primary" data-i18n="common.create">创建</button>
+        </footer>
+      </form>
+    </div>
+  </div>
+  <div id="password-dialog" class="modal" hidden>
+    <div class="dialog confirm" role="dialog" aria-modal="true">
+      <header>
+        <strong id="password-title" data-i18n="users.passwordTitle">修改密码</strong>
+        <button type="button" class="ghost" id="password-x">✕</button>
+      </header>
+      <form id="password-form" class="body">
+        <p id="password-user" class="muted"></p>
+        <label>
+          <span data-i18n="users.password">密码</span>
+          <span class="secret">
+            <input name="password" type="password" minlength="8" required autocomplete="new-password" />
+            <button type="button" class="ghost" data-toggle-secret data-i18n="users.passwordShow">显示</button>
+          </span>
+        </label>
+        <p id="password-error" class="warn" hidden></p>
+        <footer>
+          <button type="button" id="password-cancel" data-i18n="common.cancel">取消</button>
+          <button type="submit" class="primary" data-i18n="common.save">保存</button>
         </footer>
       </form>
     </div>

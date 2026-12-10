@@ -92,6 +92,45 @@
             </footer>
         </div>
     </div>
+    <div id="target-editor" class="modal" hidden>
+        <div class="dialog" role="dialog" aria-modal="true">
+            <header>
+                <strong id="target-editor-title" data-i18n="deploy.editTitle">编辑部署项</strong>
+                <button id="target-editor-close" type="button" class="ghost" data-i18n="common.close">关闭</button>
+            </header>
+            <div class="body stack">
+                <label>
+                    <span data-i18n="deploy.name">名称</span>
+                    <input id="target-edit-name" type="text" />
+                </label>
+                <label>
+                    <span data-i18n="deploy.serverPath">服务器上的目录</span>
+                    <input id="target-edit-path" type="text" data-i18n-placeholder="deploy.serverPath" placeholder="服务器上的目录" />
+                </label>
+                <label class="check">
+                    <input id="target-edit-restart" type="checkbox" />
+                    <span data-i18n="deploy.restartAfter">部署后重启</span>
+                </label>
+                <div class="version-section">
+                    <strong data-i18n="deploy.versionSection">版本号更新（可选）</strong>
+                    <label>
+                        <span data-i18n="deploy.versionFile">版本号文件</span>
+                        <input id="target-edit-version-file" type="text" data-i18n-placeholder="deploy.versionFilePlaceholder" placeholder="例如 C:\inetpub\wwwroot\Site\index.html（留空不启用）" />
+                    </label>
+                    <div class="version-head">
+                        <span class="muted" data-i18n="deploy.versionItems">修改项（以 . 开头按后缀匹配，其余按页面标识匹配）</span>
+                        <button id="target-edit-version-add" type="button" class="ghost" data-i18n="deploy.versionAdd">添加修改项</button>
+                    </div>
+                    <div id="target-edit-version-items" class="version-items"></div>
+                </div>
+                <p id="target-editor-error" class="warn" hidden></p>
+            </div>
+            <footer>
+                <button id="target-editor-cancel" type="button" data-i18n="common.cancel">取消</button>
+                <button id="target-editor-save" type="button" class="primary" data-i18n="common.save">保存</button>
+            </footer>
+        </div>
+    </div>
     <div id="confirm" class="modal" hidden>
         <div class="dialog confirm" role="dialog" aria-modal="true">
             <div class="body">

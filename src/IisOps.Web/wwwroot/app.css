@@ -71,6 +71,16 @@ a.disabled { pointer-events: none; }
   border-color: transparent;
 }
 
+button.primary:hover, .primary:hover {
+  background: color-mix(in srgb, var(--live) 88%, var(--fg));
+  color: var(--live-ink);
+}
+
+button.primary:disabled:hover, .primary:disabled:hover {
+  background: var(--live);
+  color: var(--live-ink);
+}
+
 .ghost { background: transparent; }
 
 .top, header.bar, body > header {
@@ -239,7 +249,7 @@ tbody tr:hover td { background: color-mix(in srgb, var(--panel) 80%, transparent
   grid-template-rows: auto 1fr;
 }
 .drawer[hidden] { display: none; }
-.drawer header { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 14px 16px; border-bottom: 1px solid var(--line); }
+.drawer header { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 9px 16px; border-bottom: 1px solid var(--line); }
 .drawer pre, .viewer-text, #deploy-log, #action-log {
   margin: 0;
   padding: 16px;
@@ -253,6 +263,9 @@ tbody tr:hover td { background: color-mix(in srgb, var(--panel) 80%, transparent
 .panel.wide { max-width: none; margin: 0; background: transparent; border: 0; padding: 0; }
 .panel h1 { margin: 0; }
 .panel label, .stack label { display: grid; gap: 4px; margin-bottom: 20px }
+.secret { display: flex; gap: 8px; align-items: center; }
+.secret input { flex: 1; min-width: 0; }
+.secret button { flex: none; }
 .corner { position: fixed; top: 14px; right: 16px; display: flex; gap: 8px; }
 
 .status-line { display: flex; gap: 10px; align-items: center; }
@@ -272,18 +285,34 @@ tbody tr:hover td { background: color-mix(in srgb, var(--panel) 80%, transparent
 .warn { color: var(--unknown); margin: 0; }
 
 .target-grid { display: flex; flex-wrap: wrap; gap: 8px; }
-.target-card { width: min(280px, 100%); padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); display: flex; flex-direction: column; gap: 6px; }
+.target-card { width: min(280px, 100%); padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); display: flex; flex-direction: column; gap: 6px; cursor: pointer; }
 .target-card.selected { border-color: var(--mixed); }
-.target-tools { display: flex; align-items: center; gap: 12px; margin-top: auto; }
+.target-name { font-weight: 600; font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.target-path { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+.target-tags { display: flex; flex-wrap: wrap; gap: 6px; }
+.target-tag { font-size: 12px; color: var(--muted); background: var(--raised); border: 1px solid var(--line); border-radius: 999px; padding: 1px 8px; }
+.target-tools { display: flex; align-items: center; gap: 12px; margin-top: auto; padding-top: 4px; }
 .target-tools .links { display: inline-flex; gap: 12px; }
 .target-tools a, .file-row a { color: var(--mixed); text-decoration: none; }
+.target-tools .split > a { padding: 4px 6px; border-radius: 6px; }
+.target-tools .split > a:hover { background: var(--raised); }
+.target-tools .menu a { color: inherit; }
+.version-section { display: grid; gap: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
+.version-section label { margin-bottom: 0; }
+.version-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.version-items { display: grid; gap: 6px; }
+.version-row { display: flex; align-items: center; gap: 8px; }
+.version-row input[type="text"] { flex: 1; min-width: 0; }
+.version-row .check { margin-bottom: 0; white-space: nowrap; display: inline-flex; }
+#target-editor { z-index: 28; }
+#target-editor .stack label { margin-bottom: 4px; }
 .drop-zone { min-height: 160px; display: flex; flex-direction: column; gap: 8px; padding: 12px; border: 1px dashed var(--line); border-radius: 12px; background: var(--panel); }
 .drop-zone .hint { text-align: center; display: grid; gap: 6px; }
 .file-list { list-style: none; margin: 0; padding: 0; max-height: 220px; overflow: auto; }
 .file-row { display: grid; grid-template-columns: minmax(0, 1fr) 88px auto; gap: 12px; align-items: center; }
 .file-row span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #deploy-url { width: 100%; }
-tr.detail td { background: var(--panel); }
+tr.detail td { background: var(--panel); white-space: pre-wrap; padding: 12px 14px; line-height: 1.6; }
 #pending { z-index: 30; }
 #confirm { z-index: 40; }
 

@@ -73,6 +73,8 @@ public static class ServiceHub
 
     public const string KeepaliveBoard = nameof(KeepaliveBoard);
 
+    public const string ReadKeepalive = nameof(ReadKeepalive);
+
     public const string KeepaliveSetEnabled = nameof(KeepaliveSetEnabled);
 
     public const string KeepaliveSetPaths = nameof(KeepaliveSetPaths);

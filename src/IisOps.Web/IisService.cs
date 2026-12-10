@@ -111,6 +111,9 @@ public sealed class IisService
     public Task<KeepaliveBoard> KeepaliveAsync(CancellationToken ct) =>
         _client.InvokeAsync<KeepaliveBoard>(ServiceHub.KeepaliveBoard, [], ct);
 
+    public Task<KeepaliveFeed> ReadKeepaliveAsync(bool full, long since, CancellationToken ct) =>
+        _client.InvokeAsync<KeepaliveFeed>(ServiceHub.ReadKeepalive, [full, since], ct);
+
     public Task KeepaliveSetEnabledAsync(bool enabled, CancellationToken ct) =>
         _client.InvokeAsync(ServiceHub.KeepaliveSetEnabled, [enabled], ct);
 

@@ -62,21 +62,38 @@
 
   function formatAbsolute(value) {
     const date = new Date(value);
-    if (Number.isNaN(date.getTime())) return value ? String(value) : "—";
+    if (Number.isNaN(date.getTime())) return value ? String(value) : "-";
     const map = parts(date);
     return `${map.year}-${map.month}-${map.day} ${map.hour}:${map.minute}:${map.second}`;
   }
 
+  function formatLogText(text) {
+    if (!text) return text;
+    return String(text).replace(/\b(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2}(?:\.\d+)?)Z\b/g, (match, day, clock) => {
+      const formatted = formatAbsolute(`${day}T${clock}Z`);
+      return formatted === "-" ? match : formatted;
+    });
+  }
+
+  function placeMenu(menu, anchor) {
+    const rect = anchor.getBoundingClientRect();
+    const height = menu.offsetHeight || 120;
+    const below = rect.bottom + 4;
+    menu.style.right = `${Math.max(8, window.innerWidth - rect.right)}px`;
+    menu.style.left = "auto";
+    menu.style.top = `${below + height > window.innerHeight - 8 ? Math.max(8, rect.top - height - 4) : below}px`;
+  }
+
   function formatClock(value) {
     const date = new Date(value);
-    if (Number.isNaN(date.getTime())) return "—";
+    if (Number.isNaN(date.getTime())) return "-";
     const map = parts(date);
     return `${map.hour}:${map.minute}`;
   }
 
   function formatRelative(value) {
     const date = new Date(value);
-    if (Number.isNaN(date.getTime())) return "—";
+    if (Number.isNaN(date.getTime())) return "-";
     const delta = date.getTime() - now();
     const abs = Math.abs(delta);
     const seconds = Math.round(abs / 1000);
@@ -164,6 +181,7 @@
       me = await meResponse.json();
       zone = me.timeZone || "";
       if (me.language && me.language !== code) await loadLanguage(me.language);
+      document.dispatchEvent(new CustomEvent("iis-me", { detail: me }));
     }
     paintTools(true);
     apply(document);
@@ -417,7 +435,7 @@
   });
 
   window.Iis = {
-    t, has, apply, formatAbsolute, formatRelative, formatClock, stamp, noteServer, now, activeZone,
+    t, has, apply, formatAbsolute, formatRelative, formatClock, formatLogText, placeMenu, stamp, noteServer, now, activeZone,
     get code() { return code; },
     get me() { return me; },
   };
