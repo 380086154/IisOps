@@ -17,6 +17,23 @@ public static class KeepaliveRules
 
     public const int RequestTimeoutSeconds = 10;
 
+    public static readonly TimeSpan WakeWindow = TimeSpan.FromMinutes(3);
+
+    /// <summary>
+    /// 服务刚启动的这一小段时间里，站点第一次变得可保活时要马上发请求。
+    /// 已经排过一次的不再提前，窗口过后恢复原来的下次时间。
+    /// </summary>
+    public static bool WakeOnStart(DateTimeOffset startedAt, DateTimeOffset now, bool alreadySeen)
+    {
+        if (alreadySeen)
+        {
+            return false;
+        }
+
+        var elapsed = now - startedAt;
+        return elapsed >= TimeSpan.Zero && elapsed <= WakeWindow;
+    }
+
     public static int EffectiveSeconds(int configured, TimeSpan? idle)
     {
         var chosen = Math.Clamp(configured, 30, 24 * 60 * 60);

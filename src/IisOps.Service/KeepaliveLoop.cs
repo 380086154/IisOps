@@ -31,6 +31,8 @@ public sealed class KeepaliveLoop : IDisposable
     private long _revision;
     private Task? _loop;
     private int _disposed;
+    private DateTimeOffset _startedAt;
+    private readonly ConcurrentDictionary<string, byte> _woken = new(StringComparer.Ordinal);
     private string[] _localAddresses = [];
     private DateTimeOffset _localAddressesAt = DateTimeOffset.MinValue;
 
@@ -48,6 +50,7 @@ public sealed class KeepaliveLoop : IDisposable
             return;
         }
 
+        _startedAt = DateTimeOffset.UtcNow;
         _loop = Task.Run(() => RunAsync(_stop.Token));
     }
 
@@ -195,7 +198,17 @@ public sealed class KeepaliveLoop : IDisposable
                     var key = Key(site.Id, appPath);
                     pins.TryGetValue(key, out var pin);
                     pin ??= new KeepalivePinState(site.Id, appPath, null, false, null, null);
-                    if (pin.NextDue is null)
+                    // 系统重启或服务再次启动后，池往往是 Idle。窗口内第一次见到就立刻排进队列，限速仍由下面的名额控制。
+                    if (saved.Enabled && KeepaliveRules.WakeOnStart(_startedAt, now, _woken.ContainsKey(key)))
+                    {
+                        _woken.TryAdd(key, 0);
+                        if (pin.NextDue is null || pin.NextDue > now)
+                        {
+                            pin = pin with { NextDue = now };
+                            _database.SaveKeepalivePin(pin);
+                        }
+                    }
+                    else if (pin.NextDue is null)
                     {
                         pin = pin with { NextDue = now.AddSeconds(Stagger(site.Id, appPath)) };
                         _database.SaveKeepalivePin(pin);
