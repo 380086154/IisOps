@@ -414,13 +414,16 @@ public sealed class IisSiteOperations : ISiteOperations
             }
 
             var length = new FileInfo(archivePath).Length;
-            Emit($"正在验证部署压缩包：{archivePath}，大小 {MemoryText.Format(length)}，内含 {package.Files.Count.ToString(CultureInfo.InvariantCulture)} 个文件。");
+            var placed = package.PlacedFiles(call.Destination);
+            Emit($"正在验证部署压缩包：{archivePath}，大小 {MemoryText.Format(length)}，内含 {placed.Count.ToString(CultureInfo.InvariantCulture)} 个文件。");
             if (package.HasWrapper)
             {
-                Emit("压缩包套了一层目录，将覆盖里面的内容。");
+                Emit(package.OverlaysExistingDirectory(call.Destination)
+                    ? $"目标里已有 {package.WrapperName}，按该目录覆盖。"
+                    : "压缩包套了一层目录，将覆盖里面的内容。");
             }
 
-            if (package.Files.Count == 0)
+            if (placed.Count == 0)
             {
                 Emit("压缩包里没有文件。");
                 return Finish();
@@ -451,7 +454,7 @@ public sealed class IisSiteOperations : ISiteOperations
 
             var unlocked = await WaitUntilUnlocked(
                 call.Destination,
-                package.Files,
+                placed,
                 ShutdownLimit(call.SiteName),
                 Emit,
                 cancellationToken).ConfigureAwait(false);

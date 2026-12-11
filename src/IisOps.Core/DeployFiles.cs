@@ -75,9 +75,7 @@ public static class DeployFiles
             return false;
         }
 
-        if (name.Equals("appsettings.json", StringComparison.OrdinalIgnoreCase)
-            || name.Equals("web.config", StringComparison.OrdinalIgnoreCase)
-            || name.Equals("app.config", StringComparison.OrdinalIgnoreCase))
+        if (name.EqualsAnyIgnoreCase("appsettings.json", "web.config", "app.config"))
         {
             return true;
         }

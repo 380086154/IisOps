@@ -34,6 +34,7 @@ const deploy = {
 };
 
 const rows = document.querySelector("#rows");
+const sitePins = window.Iis.pinList("iisops.pins.sites");
 const meta = document.querySelector("#meta");
 const counts = document.querySelector("#counts");
 const columns = ["name", "id", "status", "uptime", "appPool", "pid", "ports", "startedAt", "memory"];
@@ -124,17 +125,24 @@ document.querySelector("#target-edit-version-file").addEventListener("input", (e
   }
 });
 document.querySelector("#deploy-go").addEventListener("click", confirmDeploy);
-document.querySelector("#pick-files").addEventListener("click", () => document.querySelector("#file-input").click());
-document.querySelector("#pick-folder").addEventListener("click", () => document.querySelector("#folder-input").click());
+document.querySelector("#pick-files").addEventListener("click", () => {
+  if (state.deploying) return;
+  document.querySelector("#file-input").click();
+});
+document.querySelector("#pick-folder").addEventListener("click", () => {
+  if (state.deploying) return;
+  document.querySelector("#folder-input").click();
+});
 document.querySelector("#file-input").addEventListener("change", (event) => takeInput(event.target.files, false));
 document.querySelector("#folder-input").addEventListener("change", (event) => takeInput(event.target.files, true));
 document.querySelector("#drop-zone").addEventListener("click", (event) => {
-  if (event.target.closest(".file-list")) return;
+  if (state.deploying || event.target.closest(".file-list") || event.target.closest(".upload-total")) return;
   document.querySelector("#file-input").click();
 });
 document.querySelector("#drop-zone").addEventListener("dragover", (event) => { event.preventDefault(); });
 document.querySelector("#drop-zone").addEventListener("drop", async (event) => {
   event.preventDefault();
+  if (state.deploying) return;
   const dropped = await filesFromDrop(event.dataTransfer);
   addFiles(dropped.files, dropped.fromFolder);
 });
@@ -271,7 +279,7 @@ function visibleSites() {
   });
   const key = state.sort;
   sites.sort((left, right) => String(left[key] ?? "").localeCompare(String(right[key] ?? ""), undefined, { numeric: true }) * state.direction);
-  return sites;
+  return sitePins.order(sites, (site) => String(site.id));
 }
 
 function render() {
@@ -307,7 +315,12 @@ function render() {
     const ops = document.createElement("td");
     ops.className = "ops";
     ops.addEventListener("click", (event) => event.stopPropagation());
-    ops.append(restartControl(site), ...deployControls(site));
+    const pressed = sitePins.pinned(id);
+    ops.append(restartControl(site), ...deployControls(site), window.Iis.pinButton(pressed, t(pressed ? "pin.remove" : "pin.add"), () => {
+      closeMenus(false);
+      sitePins.toggle(id, site.name || "", (key) => state.sites.find((item) => String(item.id) === key)?.name || key);
+      render();
+    }));
     row.replaceChildren(...cells, ops);
     let detail = row.nextElementSibling;
     if (detail?.classList.contains("detail") && detail.dataset.id !== id) detail = null;
@@ -333,12 +346,21 @@ function render() {
 
 function restartControl(site) {
   const stopped = site.status === "Stopped";
-  return splitButton(t("act.restart"), () => act(site, "restart"), [
+  const id = String(site.id);
+  const items = [];
+  if (sitePins.pinned(id)) {
+    items.push(
+      { label: t("pin.up"), action: () => { sitePins.move(id, -1); render(); } },
+      { label: t("pin.down"), action: () => { sitePins.move(id, 1); render(); } },
+    );
+  }
+  items.push(
     { label: t("act.start"), disabled: !stopped, action: () => act(site, "start") },
     { label: t("act.stop"), disabled: stopped, action: () => act(site, "stop") },
     { label: t("act.logs"), action: () => showLatestLog(site) },
     { label: t("act.details"), action: () => showInspect(site) },
-  ]);
+  );
+  return splitButton(t("act.restart"), () => act(site, "restart"), items);
 }
 
 function deployControls(site) {
@@ -665,6 +687,7 @@ async function openDeploy(site, targetName) {
   deploy.files = [];
   deploy.fromFolder = false;
   deploy.lines = [];
+  resetUploadProgress();
   document.querySelector("#deploy-site").textContent = site.name;
   document.querySelector("#deploy-url").value = "";
   const hint = document.querySelector("#deploy-note");
@@ -954,6 +977,7 @@ async function refreshPaths() {
 }
 
 function takeInput(fileList, directory) {
+  if (state.deploying) return;
   addFiles([...fileList].map((file) => ({
     file,
     path: file.webkitRelativePath || file.name,
@@ -969,6 +993,7 @@ function safeUploadPath(path) {
 }
 
 function addFiles(incoming, fromFolder) {
+  if (state.deploying) return;
   for (const item of incoming) {
     const path = safeUploadPath(item.path);
     if (!path || deploy.files.some((existing) => existing.path === path)) continue;
@@ -1016,12 +1041,16 @@ function showFiles() {
   list.replaceChildren(...deploy.files.map((item, index) => {
     const row = document.createElement("li");
     row.className = "file-row";
+    const bar = document.createElement("span");
+    bar.className = "bar";
     const name = document.createElement("span");
     name.textContent = item.path;
     name.title = item.path;
     const size = document.createElement("span");
     size.className = "size";
     size.textContent = formatSize(item.file.size);
+    const pct = document.createElement("span");
+    pct.className = "pct";
     const remove = document.createElement("a");
     remove.href = "#";
     remove.textContent = t("deploy.remove");
@@ -1032,7 +1061,7 @@ function showFiles() {
       deploy.fromFolder = deploy.files.some((file) => file.fromFolder);
       showFiles();
     });
-    row.append(name, size, remove);
+    row.append(bar, name, size, pct, remove);
     return row;
   }));
   const packed = deploy.files.some((item) => isArchive(item.path));
@@ -1097,22 +1126,18 @@ async function confirmDeploy() {
   document.querySelector("#deploy-note").hidden = true;
   deploy.lines = [];
   try {
+    const body = { target: target.name };
+    if (url) body.archive = url;
+    else {
+      const batch = await api("/api/uploads/batch", { method: "POST" });
+      const created = await batch.json();
+      if (!batch.ok) throw new Error(created.message || batch.statusText);
+      body.deploymentId = created.id;
+      const ids = await uploadAll(deploy.files, created.id);
+      if (mode === "archive") body.uploadId = ids[0];
+      else body.files = deploy.files.map((item, index) => ({ uploadId: ids[index], path: item.path }));
+    }
     const outcome = await runGuarded(site, t("deploy.go"), async () => {
-      const body = { target: target.name };
-      if (url) body.archive = url;
-      else {
-        const batch = await api("/api/uploads/batch", { method: "POST" });
-        const created = await batch.json();
-        if (!batch.ok) throw new Error(created.message || batch.statusText);
-        body.deploymentId = created.id;
-        if (mode === "archive") body.uploadId = await upload(deploy.files[0].file, deploy.files[0].path, created.id, note);
-        else {
-          body.files = [];
-          for (const item of deploy.files) {
-            body.files.push({ uploadId: await upload(item.file, item.path, created.id, note), path: item.path });
-          }
-        }
-      }
       const response = await api(`/api/sites/${encodeURIComponent(site.name)}/deploy`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Accept: "application/x-ndjson" },
@@ -1138,41 +1163,171 @@ async function confirmDeploy() {
   }
 }
 
-async function upload(file, relative, batchId, show) {
-  const created = await api("/api/uploads", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ fileName: file.name, size: file.size, batchId, path: relative }),
+function resetUploadProgress() {
+  document.querySelector("#drop-zone").classList.remove("uploading");
+  const total = document.querySelector("#upload-total");
+  total.hidden = true;
+  document.querySelector("#upload-total-fill").style.width = "0";
+  document.querySelector("#upload-total-pct").textContent = "0%";
+}
+
+function paintUpload(slots) {
+  const fileRows = document.querySelectorAll("#deploy-files .file-row");
+  let loaded = 0;
+  let total = 0;
+  slots.forEach((slot, index) => {
+    let partial = 0;
+    slot.partial.forEach((value) => { partial += value; });
+    const bytes = Math.min(slot.size, slot.committed + partial);
+    loaded += bytes;
+    total += slot.size;
+    const row = fileRows[index];
+    if (!row) return;
+    row.classList.add("uploading");
+    const pct = slot.size === 0 ? 100 : Math.floor((bytes * 100) / slot.size);
+    row.querySelector(".bar").style.width = `${pct}%`;
+    row.querySelector(".pct").textContent = `${pct}%`;
   });
-  const ticket = await created.json();
-  if (!created.ok) throw new Error(ticket.message || created.statusText);
-  show(t("deploy.uploading", { name: file.name, n: ticket.chunks }), false);
-  show(t("deploy.uploaded", { n: 0 }), false);
-  for (let index = 0; index < ticket.chunks; index += 1) {
-    const chunk = file.slice(index * ticket.chunkBytes, Math.min(file.size, (index + 1) * ticket.chunkBytes));
+  const overall = total === 0 ? 100 : Math.floor((loaded * 100) / total);
+  document.querySelector("#upload-total").hidden = false;
+  document.querySelector("#upload-total-fill").style.width = `${overall}%`;
+  document.querySelector("#upload-total-pct").textContent = `${overall}%`;
+}
+
+function putChunk(id, index, blob, signal, onProgress) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("PUT", `/api/uploads/${id}/chunks/${index}`);
+    xhr.setRequestHeader("Content-Type", "application/octet-stream");
+    xhr.setRequestHeader("X-IisOps-Terminal", "Web");
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable) onProgress(event.loaded);
+    };
+    xhr.onload = () => resolve(xhr);
+    xhr.onerror = () => reject(new Error(""));
+    xhr.onabort = () => reject(new DOMException("Aborted", "AbortError"));
+    signal.addEventListener("abort", () => xhr.abort(), { once: true });
+    xhr.send(blob);
+  });
+}
+
+function xhrMessage(xhr) {
+  try {
+    const body = JSON.parse(xhr.responseText || "{}");
+    return body.message || "";
+  } catch (error) {
+    return "";
+  }
+}
+
+async function uploadAll(items, batchId) {
+  const slots = [];
+  for (const item of items) {
+    const created = await api("/api/uploads", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ fileName: item.file.name, size: item.file.size, batchId, path: item.path }),
+    });
+    const ticket = await created.json();
+    if (!created.ok) throw new Error(ticket.message || created.statusText);
+    slots.push({
+      file: item.file,
+      id: ticket.id,
+      size: item.file.size,
+      chunkBytes: ticket.chunkBytes,
+      chunks: ticket.chunks,
+      scheduled: 0,
+      done: 0,
+      inflight: 0,
+      committed: 0,
+      partial: new Map(),
+    });
+  }
+  document.querySelector("#drop-zone").classList.add("uploading");
+  paintUpload(slots);
+  const abort = new AbortController();
+  const running = new Set();
+
+  function pick() {
+    let best = null;
+    for (const slot of slots) {
+      if (slot.scheduled >= slot.chunks) continue;
+      if (!best) {
+        best = slot;
+        continue;
+      }
+      const left = slot.done * best.chunks;
+      const right = best.done * slot.chunks;
+      if (left < right || (left === right && slot.inflight < best.inflight)) best = slot;
+    }
+    return best;
+  }
+
+  async function sendChunk(slot, index) {
+    const start = index * slot.chunkBytes;
+    const size = Math.min(slot.chunkBytes, slot.size - start);
+    const blob = slot.file.slice(start, start + size);
     let attempt = 0;
     for (;;) {
-      const response = await api(`/api/uploads/${ticket.id}/chunks/${index}`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/octet-stream" },
-        body: chunk,
-      }).catch(() => null);
-      if (response?.ok) break;
-      attempt += 1;
-      if (attempt >= 3) {
-        const payload = response ? await response.json().catch(() => ({})) : {};
-        throw new Error(payload.message || t("deploy.chunkFail", { n: index + 1 }));
+      if (abort.signal.aborted) throw new Error(t("deploy.chunkFail", { n: index + 1 }));
+      slot.partial.set(index, 0);
+      try {
+        const xhr = await putChunk(slot.id, index, blob, abort.signal, (loaded) => {
+          slot.partial.set(index, Math.min(loaded, size));
+          paintUpload(slots);
+        });
+        if (xhr.status < 200 || xhr.status >= 300) {
+          throw new Error(xhrMessage(xhr) || t("deploy.chunkFail", { n: index + 1 }));
+        }
+        slot.partial.delete(index);
+        return size;
+      } catch (error) {
+        slot.partial.delete(index);
+        paintUpload(slots);
+        if (abort.signal.aborted || error?.name === "AbortError") {
+          throw new Error(t("deploy.chunkFail", { n: index + 1 }));
+        }
+        attempt += 1;
+        if (attempt >= 3) throw new Error(error.message || t("deploy.chunkFail", { n: index + 1 }));
+        await delay(1000 * attempt);
       }
-      await delay(1000 * attempt);
     }
-    show(t("deploy.uploaded", { n: Math.floor(((index + 1) * 100) / ticket.chunks) }), true);
   }
-  const done = await api(`/api/uploads/${ticket.id}/complete`, { method: "POST" });
-  if (!done.ok) {
-    const payload = await done.json().catch(() => ({}));
-    throw new Error(payload.message || done.statusText);
+
+  try {
+    while (slots.some((slot) => slot.done < slot.chunks)) {
+      while (running.size < 4) {
+        const slot = pick();
+        if (!slot) break;
+        const index = slot.scheduled;
+        slot.scheduled += 1;
+        slot.inflight += 1;
+        const task = sendChunk(slot, index).then((size) => {
+          slot.inflight -= 1;
+          slot.done += 1;
+          slot.committed += size;
+          paintUpload(slots);
+        });
+        const tracked = task.finally(() => running.delete(tracked));
+        running.add(tracked);
+      }
+      if (running.size === 0) break;
+      await Promise.race(running);
+    }
+  } catch (error) {
+    abort.abort();
+    await Promise.allSettled(running);
+    throw error;
   }
-  return ticket.id;
+  for (const slot of slots) {
+    const done = await api(`/api/uploads/${slot.id}/complete`, { method: "POST" });
+    if (!done.ok) {
+      const payload = await done.json().catch(() => ({}));
+      throw new Error(payload.message || done.statusText);
+    }
+  }
+  paintUpload(slots);
+  return slots.map((slot) => slot.id);
 }
 
 async function readLines(response, each) {

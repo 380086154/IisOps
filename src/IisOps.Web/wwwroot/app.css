@@ -170,6 +170,26 @@ th {
 
 tbody tr:hover td { background: color-mix(in srgb, var(--panel) 80%, transparent); }
 
+.ops button.pin {
+  width: 40px;
+  height: 40px;
+  margin: 0 0 0 auto;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  flex: none;
+  display: grid;
+  place-items: center;
+  opacity: 0;
+  pointer-events: none;
+}
+tbody tr:hover .ops button.pin,
+.ops button.pin[aria-pressed="true"] { opacity: 1; pointer-events: auto; }
+.ops button.pin:hover { background: var(--raised); }
+.ops button.pin[aria-pressed="true"] { color: var(--idle); }
+
 .Running, #counts button.Running { color: var(--live); }
 .Idle, #counts button.Idle { color: var(--idle); }
 .Mixed, .Starting, #counts button.Mixed, #counts button.Starting { color: var(--mixed); }
@@ -309,8 +329,27 @@ tbody tr:hover td { background: color-mix(in srgb, var(--panel) 80%, transparent
 .drop-zone { min-height: 160px; display: flex; flex-direction: column; gap: 8px; padding: 12px; border: 1px dashed var(--line); border-radius: 12px; background: var(--panel); }
 .drop-zone .hint { text-align: center; display: grid; gap: 6px; }
 .file-list { list-style: none; margin: 0; padding: 0; max-height: 220px; overflow: auto; }
-.file-row { display: grid; grid-template-columns: minmax(0, 1fr) 88px auto; gap: 12px; align-items: center; }
+.file-row { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) 88px auto; gap: 12px; align-items: center; }
+.file-row.uploading { grid-template-columns: minmax(0, 1fr) 88px 3.2em auto; }
+.file-row .bar {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 0;
+  background: color-mix(in srgb, var(--live) 28%, transparent);
+  border-radius: 6px;
+  pointer-events: none;
+}
+.file-row > :not(.bar) { position: relative; }
 .file-row span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-row .pct { text-align: right; font-variant-numeric: tabular-nums; }
+.file-row .pct:empty { display: none; }
+#drop-zone.uploading .file-row a { pointer-events: none; opacity: 0.45; }
+.upload-total { display: flex; align-items: center; gap: 8px; }
+.upload-total .track { flex: 1; height: 8px; background: var(--raised); border-radius: 999px; overflow: hidden; }
+.upload-total .fill { height: 100%; width: 0; background: var(--live); }
+.upload-total .pct { width: 3.2em; text-align: right; font-variant-numeric: tabular-nums; }
 #deploy-url { width: 100%; }
 tr.detail td { background: var(--panel); white-space: pre-wrap; padding: 12px 14px; line-height: 1.6; }
 #pending { z-index: 30; }

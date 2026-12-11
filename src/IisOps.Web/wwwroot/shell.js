@@ -434,8 +434,90 @@
     menuNode.hidden = true;
   });
 
+  function pinList(storageKey) {
+    function read() {
+      try {
+        const parsed = JSON.parse(localStorage.getItem(storageKey) || "[]");
+        if (!Array.isArray(parsed)) return [];
+        return parsed.filter((item) => typeof item === "string" && item.length > 0);
+      } catch (error) {
+        return [];
+      }
+    }
+
+    function save(list) {
+      try {
+        localStorage.setItem(storageKey, JSON.stringify(list));
+      } catch (error) {
+        // 浏览器拒绝写入时，这次置顶只在当前页面里丢掉。
+      }
+    }
+
+    function pinned(key) {
+      return read().includes(key);
+    }
+
+    function toggle(key, name, nameOf) {
+      const current = read();
+      if (current.includes(key)) {
+        save(current.filter((item) => item !== key));
+        return;
+      }
+      const list = current.slice();
+      const label = name || "";
+      const at = list.findIndex((item) => (nameOf(item) || "").localeCompare(label, undefined, { numeric: true, sensitivity: "base" }) > 0);
+      list.splice(at < 0 ? list.length : at, 0, key);
+      save(list);
+    }
+
+    function move(key, delta) {
+      const list = read();
+      const index = list.indexOf(key);
+      if (index < 0 || list.length < 2) return;
+      const next = list.slice();
+      next.splice(index, 1);
+      const dest = delta < 0
+        ? (index === 0 ? next.length : index - 1)
+        : (index === list.length - 1 ? 0 : index + 1);
+      next.splice(dest, 0, key);
+      save(next);
+    }
+
+    function order(items, keyOf) {
+      const rank = new Map(read().map((key, index) => [key, index]));
+      const top = [];
+      const rest = [];
+      items.forEach((item) => {
+        (rank.has(keyOf(item)) ? top : rest).push(item);
+      });
+      top.sort((left, right) => rank.get(keyOf(left)) - rank.get(keyOf(right)));
+      return top.concat(rest);
+    }
+
+    return { pinned, toggle, move, order };
+  }
+
+  const pinOutline = '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" d="M6.2 1.6h3.6v3.1l2.1 2v1.4H4.1V6.7l2.1-2V1.6z"/><path stroke="currentColor" stroke-width="1.4" stroke-linecap="round" d="M8 8.1v6"/></svg>';
+  const pinFilled = '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M5.7 1.3h4.6v3.2l2.2 2.1v1.7H3.5V6.6l2.2-2.1V1.3z"/><path stroke="currentColor" stroke-width="1.6" stroke-linecap="round" d="M8 8.3v6"/></svg>';
+
+  function pinButton(pressed, label, onClick) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "pin";
+    button.setAttribute("aria-pressed", pressed ? "true" : "false");
+    button.setAttribute("aria-label", label);
+    button.title = label;
+    button.innerHTML = pressed ? pinFilled : pinOutline;
+    button.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      onClick();
+    });
+    return button;
+  }
+
   window.Iis = {
-    t, has, apply, formatAbsolute, formatRelative, formatClock, formatLogText, placeMenu, stamp, noteServer, now, activeZone,
+    t, has, apply, formatAbsolute, formatRelative, formatClock, formatLogText, placeMenu, stamp, noteServer, now, activeZone, pinList, pinButton,
     get code() { return code; },
     get me() { return me; },
   };

@@ -23,6 +23,31 @@ public sealed class ArchivePackage
 
     public bool HasWrapper => _wrapper is not null;
 
+    public string? WrapperName => _wrapper;
+
+    /// <summary>
+    /// 目标里已经有和压缩包顶层同名的目录时，这一层是要覆盖进去的内容，不能当成包装剥掉。
+    /// </summary>
+    public bool OverlaysExistingDirectory(string destination)
+    {
+        if (string.IsNullOrEmpty(_wrapper) || string.IsNullOrWhiteSpace(destination))
+        {
+            return false;
+        }
+
+        return Directory.Exists(Path.Combine(destination, _wrapper));
+    }
+
+    public IReadOnlyList<string> PlacedFiles(string destination)
+    {
+        if (!OverlaysExistingDirectory(destination) || _wrapper is null)
+        {
+            return Files;
+        }
+
+        return Files.Select(file => _wrapper + "/" + file).ToArray();
+    }
+
     public static ArchivePackage Open(string path)
     {
         using var archive = OpenAt(path);
@@ -49,6 +74,7 @@ public sealed class ArchivePackage
 
     public IReadOnlyList<string> ExtractTo(string destination, CancellationToken cancellationToken = default)
     {
+        var overlay = OverlaysExistingDirectory(destination);
         Directory.CreateDirectory(destination);
         var written = new List<string>();
         var skipped = new List<string>();
@@ -62,7 +88,7 @@ public sealed class ArchivePackage
             }
 
             var key = entry.Key.Replace('\\', '/').TrimStart('/');
-            if (_wrapper is not null)
+            if (_wrapper is not null && !overlay)
             {
                 if (!key.StartsWith(_wrapper + "/", StringComparison.OrdinalIgnoreCase))
                 {

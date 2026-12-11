@@ -6,6 +6,16 @@ namespace IisOps.Core.Tests;
 public class KeepaliveRuleTests
 {
     [Fact]
+    public void WakeWindowFiresOnlyTheFirstSighting()
+    {
+        var started = new DateTimeOffset(2026, 12, 11, 8, 0, 0, TimeSpan.Zero);
+        Assert.True(KeepaliveRules.WakeOnStart(started, started, false));
+        Assert.True(KeepaliveRules.WakeOnStart(started, started.Add(KeepaliveRules.WakeWindow), false));
+        Assert.False(KeepaliveRules.WakeOnStart(started, started.Add(KeepaliveRules.WakeWindow).AddSeconds(1), false));
+        Assert.False(KeepaliveRules.WakeOnStart(started, started.AddMinutes(1), true));
+    }
+
+    [Fact]
     public void IntervalShrinksWhenThePoolIdleTimeoutIsShorter()
     {
         Assert.Equal(240, KeepaliveRules.EffectiveSeconds(600, TimeSpan.FromMinutes(5)));

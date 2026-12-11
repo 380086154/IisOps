@@ -22,6 +22,12 @@ function rowKey(row) {
   return `${row.siteId}\n${row.appPath || ""}`;
 }
 
+const keepPins = window.Iis.pinList("iisops.pins.keepalive");
+
+function pinName(row) {
+  return row.appPath && row.appPath !== "/" ? `${row.siteName} ${row.appPath}` : (row.siteName || "");
+}
+
 function menuOpen() {
   return !!document.querySelector(".menu.open");
 }
@@ -143,10 +149,11 @@ function renderCounts() {
 
 function filteredRows() {
   const query = document.querySelector("#search").value.trim().toLowerCase();
-  return (board?.rows || []).filter((row) => {
+  const list = (board?.rows || []).filter((row) => {
     if (statuses.size && !statuses.has(lastKey(row))) return false;
     return !query || `${row.siteName || ""} ${row.appPath || ""} ${row.url || ""} ${row.host || ""}`.toLowerCase().includes(query);
   });
+  return keepPins.order(list, rowKey);
 }
 
 function nextText(row) {
@@ -182,7 +189,7 @@ function paintRows() {
     const tr = document.createElement("tr");
     tr.dataset.key = rowKey(row);
     const name = document.createElement("td");
-    name.textContent = row.appPath && row.appPath !== "/" ? `${row.siteName} ${row.appPath}` : row.siteName;
+    name.textContent = pinName(row);
     const state = document.createElement("td");
     const statusKey = "count." + row.siteStatus;
     state.textContent = row.siteStatus && window.Iis && Iis.has(statusKey) ? t(statusKey) : (row.siteStatus || "-");
@@ -256,6 +263,7 @@ function paintRows() {
         load();
       });
       field.append(input);
+      if (keepPins.pinned(rowKey(row))) menu.append(...pinMoves(row));
       menu.append(again, field);
       caret.addEventListener("click", (event) => {
         event.preventDefault();
@@ -266,10 +274,51 @@ function paintRows() {
         if (open) placeMenu(menu, caret);
       });
       ops.append(probe, caret, menu);
+    } else if (keepPins.pinned(rowKey(row))) {
+      const caret = document.createElement("a");
+      caret.href = "#";
+      caret.textContent = "▾";
+      const menu = document.createElement("div");
+      menu.className = "menu";
+      menu.append(...pinMoves(row));
+      caret.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        const open = !menu.classList.contains("open");
+        document.querySelectorAll(".menu.open").forEach((node) => node.classList.remove("open"));
+        menu.classList.toggle("open", open);
+        if (open) placeMenu(menu, caret);
+      });
+      ops.append(caret, menu);
     }
+    const pressed = keepPins.pinned(rowKey(row));
+    ops.append(window.Iis.pinButton(pressed, t(pressed ? "pin.remove" : "pin.add"), () => {
+      document.querySelectorAll(".menu.open").forEach((node) => node.classList.remove("open"));
+      const key = rowKey(row);
+      keepPins.toggle(key, pinName(row), (item) => {
+        const found = (board?.rows || []).find((candidate) => rowKey(candidate) === item);
+        return found ? pinName(found) : item;
+      });
+      render({ paths: false });
+    }));
     tr.append(name, state, address, interval, last, next, ops);
     return tr;
   }));
+}
+
+function pinMoves(row) {
+  const key = rowKey(row);
+  return [-1, 1].map((delta) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = t(delta < 0 ? "pin.up" : "pin.down");
+    button.addEventListener("click", () => {
+      document.querySelectorAll(".menu.open").forEach((node) => node.classList.remove("open"));
+      keepPins.move(key, delta);
+      render({ paths: false });
+    });
+    return button;
+  });
 }
 
 function placeMenu(menu, anchor) {

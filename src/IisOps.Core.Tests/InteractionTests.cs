@@ -78,6 +78,65 @@ public class InteractionTests
     }
 
     [Fact]
+    public void ArchiveKeepsTheTopFolderWhenTheDestinationAlreadyHasIt()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "iis-archive-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        var zip = Path.Combine(root, "release.zip");
+        var destination = Path.Combine(root, "site");
+        try
+        {
+            using (var archive = ZipFile.Open(zip, ZipArchiveMode.Create))
+            {
+                using var writer = new StreamWriter(archive.CreateEntry("wwwroot/xxx/a.txt").Open());
+                writer.Write("x");
+            }
+
+            Directory.CreateDirectory(Path.Combine(destination, "wwwroot"));
+            var package = ArchivePackage.Open(zip);
+            Assert.True(package.HasWrapper);
+            Assert.True(package.OverlaysExistingDirectory(destination));
+            Assert.Contains("wwwroot/xxx/a.txt", package.PlacedFiles(destination));
+            Assert.Single(package.ExtractTo(destination));
+            Assert.True(File.Exists(Path.Combine(destination, "wwwroot", "xxx", "a.txt")));
+            Assert.False(File.Exists(Path.Combine(destination, "xxx", "a.txt")));
+        }
+        finally
+        {
+            Directory.Delete(root, true);
+        }
+    }
+
+    [Fact]
+    public void ArchiveStripsTheTopFolderWhenTheDestinationDoesNotHaveIt()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "iis-archive-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        var zip = Path.Combine(root, "release.zip");
+        var destination = Path.Combine(root, "site");
+        try
+        {
+            using (var archive = ZipFile.Open(zip, ZipArchiveMode.Create))
+            {
+                using var writer = new StreamWriter(archive.CreateEntry("wwwroot/xxx/a.txt").Open());
+                writer.Write("x");
+            }
+
+            Directory.CreateDirectory(destination);
+            var package = ArchivePackage.Open(zip);
+            Assert.False(package.OverlaysExistingDirectory(destination));
+            Assert.Contains("xxx/a.txt", package.PlacedFiles(destination));
+            Assert.Single(package.ExtractTo(destination));
+            Assert.True(File.Exists(Path.Combine(destination, "xxx", "a.txt")));
+            Assert.False(Directory.Exists(Path.Combine(destination, "wwwroot")));
+        }
+        finally
+        {
+            Directory.Delete(root, true);
+        }
+    }
+
+    [Fact]
     public void WaitingDotsKeepTheElapsedColumnStill()
     {
         var one = DeployText.Waiting(TimeSpan.FromSeconds(12), 1);

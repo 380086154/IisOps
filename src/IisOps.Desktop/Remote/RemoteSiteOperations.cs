@@ -185,14 +185,12 @@ public sealed class RemoteSiteOperations : ISiteOperations
                 }
 
                 deploymentId = await BeginBatchAsync(cancellationToken).ConfigureAwait(false);
-                var uploaded = new List<object>();
-                foreach (var file in staged)
-                {
-                    var id = await UploadAsync(file.SourcePath, file.RelativePath, deploymentId, Say, cancellationToken).ConfigureAwait(false);
-                    uploaded.Add(new { uploadId = id, path = file.RelativePath });
-                }
-
-                files = uploaded.ToArray();
+                var ids = await UploadBatchAsync(
+                    staged.Select(file => (file.SourcePath, file.RelativePath)).ToArray(),
+                    deploymentId,
+                    Say,
+                    cancellationToken).ConfigureAwait(false);
+                files = staged.Select((file, index) => (object)new { uploadId = ids[index], path = file.RelativePath }).ToArray();
                 warnDll = false;
             }
             else if (ArchiveUrls.IsRemote(call.ArchivePath))
@@ -213,7 +211,12 @@ public sealed class RemoteSiteOperations : ISiteOperations
                 }
 
                 deploymentId = await BeginBatchAsync(cancellationToken).ConfigureAwait(false);
-                uploadId = await UploadAsync(call.ArchivePath, Path.GetFileName(call.ArchivePath), deploymentId, Say, cancellationToken).ConfigureAwait(false);
+                var ids = await UploadBatchAsync(
+                    [(call.ArchivePath, Path.GetFileName(call.ArchivePath))],
+                    deploymentId,
+                    Say,
+                    cancellationToken).ConfigureAwait(false);
+                uploadId = ids[0];
             }
             else
             {
@@ -293,42 +296,202 @@ public sealed class RemoteSiteOperations : ISiteOperations
         return created.GetProperty("id").GetString() ?? throw new InvalidDataException("没有拿到上传批次。");
     }
 
-    private async Task<string> UploadAsync(string path, string relative, string batchId, Action<string, bool> say, CancellationToken cancellationToken)
-    {
-        var info = new FileInfo(path);
-        var ticket = await _client.PostAsync<UploadTicket>("api/uploads", new { fileName = info.Name, size = info.Length, batchId, path = relative }, cancellationToken).ConfigureAwait(false);
-        say($"正在切片上传 {info.Name}，大小 {MemoryText.Format(info.Length)}，共 {ticket.Chunks.ToString(CultureInfo.InvariantCulture)} 片。", false);
-        say(Progress(0, ticket.Chunks), false);
-        var buffer = new byte[ticket.ChunkBytes];
-        await using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, useAsync: true);
-        for (var index = 0; index < ticket.Chunks; index++)
-        {
-            var count = await input.ReadAtLeastAsync(buffer, buffer.Length, throwOnEndOfStream: false, cancellationToken).ConfigureAwait(false);
-            for (var attempt = 1; ; attempt++)
-            {
-                try
-                {
-                    await _client.PutBytesAsync($"api/uploads/{ticket.Id}/chunks/{index.ToString(CultureInfo.InvariantCulture)}", buffer, count, cancellationToken).ConfigureAwait(false);
-                    break;
-                }
-                catch (RemoteException) when (attempt < UploadRetries)
-                {
-                    await Task.Delay(TimeSpan.FromSeconds(attempt), cancellationToken).ConfigureAwait(false);
-                }
-            }
+    private const int UploadSlots = 4;
 
-            say(Progress(index + 1, ticket.Chunks), true);
+    private async Task<string[]> UploadBatchAsync(
+        (string Source, string Relative)[] files,
+        string batchId,
+        Action<string, bool> say,
+        CancellationToken cancellationToken)
+    {
+        var slots = new UploadSlot[files.Length];
+        long total = 0;
+        for (var index = 0; index < files.Length; index++)
+        {
+            var (source, relative) = files[index];
+            var info = new FileInfo(source);
+            var ticket = await _client.PostAsync<UploadTicket>(
+                "api/uploads",
+                new { fileName = info.Name, size = info.Length, batchId, path = relative },
+                cancellationToken).ConfigureAwait(false);
+            slots[index] = new UploadSlot(source, ticket.Id, info.Length, ticket.ChunkBytes, ticket.Chunks);
+            total += info.Length;
         }
 
-        await _client.PostAsync<JsonElement>($"api/uploads/{ticket.Id}/complete", null, cancellationToken).ConfigureAwait(false);
+        say($"正在上传 {MemoryText.Format(total)}。", false);
+        say(UploadedPercent(0), false);
+        await SendChunksAsync(slots, total, say, cancellationToken).ConfigureAwait(false);
+        foreach (var slot in slots)
+        {
+            await _client.PostAsync<JsonElement>($"api/uploads/{slot.TicketId}/complete", null, cancellationToken).ConfigureAwait(false);
+        }
+
         say("上传完成，交给服务端部署。", false);
-        return ticket.Id;
+        return slots.Select(slot => slot.TicketId).ToArray();
     }
 
-    private static string Progress(int done, int total)
+    private async Task SendChunksAsync(UploadSlot[] slots, long total, Action<string, bool> say, CancellationToken cancellationToken)
     {
-        var percent = total == 0 ? 100 : done * 100 / total;
-        return $"已上传 {done.ToString(CultureInfo.InvariantCulture)}/{total.ToString(CultureInfo.InvariantCulture)} 片（{percent.ToString(CultureInfo.InvariantCulture)}%）";
+        long uploaded = 0;
+        var gate = new object();
+        using var fail = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var pending = new List<Task>();
+        while (true)
+        {
+            List<Task> wave;
+            lock (gate)
+            {
+                while (pending.Count < UploadSlots)
+                {
+                    var slot = NextSlot(slots);
+                    if (slot is null)
+                    {
+                        break;
+                    }
+
+                    var index = slot.Scheduled++;
+                    slot.Inflight++;
+                    pending.Add(SendChunkAsync(slot, index, fail.Token, gate, () =>
+                    {
+                        uploaded += ChunkLength(slot, index);
+                        say(UploadedPercent(total == 0 ? 100 : uploaded * 100 / total), true);
+                    }));
+                }
+
+                if (pending.Count == 0)
+                {
+                    return;
+                }
+
+                wave = pending.ToList();
+            }
+
+            var finished = await Task.WhenAny(wave).ConfigureAwait(false);
+            lock (gate)
+            {
+                pending.Remove(finished);
+            }
+
+            try
+            {
+                await finished.ConfigureAwait(false);
+            }
+            catch
+            {
+                fail.Cancel();
+                try
+                {
+                    await Task.WhenAll(pending).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                }
+                catch (RemoteException)
+                {
+                }
+
+                throw;
+            }
+        }
+    }
+
+    private async Task SendChunkAsync(UploadSlot slot, int index, CancellationToken cancellationToken, object gate, Action committed)
+    {
+        var count = ChunkLength(slot, index);
+        var buffer = new byte[count];
+        await using (var input = new FileStream(slot.Source, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, FileOptions.Asynchronous))
+        {
+            input.Seek((long)index * slot.ChunkBytes, SeekOrigin.Begin);
+            await input.ReadExactlyAsync(buffer, cancellationToken).ConfigureAwait(false);
+        }
+
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                await _client.PutBytesAsync(
+                    $"api/uploads/{slot.TicketId}/chunks/{index.ToString(CultureInfo.InvariantCulture)}",
+                    buffer,
+                    count,
+                    cancellationToken).ConfigureAwait(false);
+                lock (gate)
+                {
+                    slot.Inflight--;
+                    slot.Done++;
+                    committed();
+                }
+
+                return;
+            }
+            catch (RemoteException) when (attempt < UploadRetries && !cancellationToken.IsCancellationRequested)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(attempt), cancellationToken).ConfigureAwait(false);
+            }
+        }
+    }
+
+    private static UploadSlot? NextSlot(UploadSlot[] slots)
+    {
+        UploadSlot? best = null;
+        foreach (var slot in slots)
+        {
+            if (slot.Scheduled >= slot.Chunks)
+            {
+                continue;
+            }
+
+            if (best is null)
+            {
+                best = slot;
+                continue;
+            }
+
+            var left = (long)slot.Done * best.Chunks;
+            var right = (long)best.Done * slot.Chunks;
+            if (left < right || (left == right && slot.Inflight < best.Inflight))
+            {
+                best = slot;
+            }
+        }
+
+        return best;
+    }
+
+    private static int ChunkLength(UploadSlot slot, int index)
+    {
+        var offset = (long)index * slot.ChunkBytes;
+        return (int)Math.Min(slot.ChunkBytes, slot.Size - offset);
+    }
+
+    private static string UploadedPercent(long percent) =>
+        $"已上传 {percent.ToString(CultureInfo.InvariantCulture)}%";
+
+    private sealed class UploadSlot
+    {
+        public UploadSlot(string source, string ticketId, long size, int chunkBytes, int chunks)
+        {
+            Source = source;
+            TicketId = ticketId;
+            Size = size;
+            ChunkBytes = chunkBytes;
+            Chunks = chunks;
+        }
+
+        public string Source { get; }
+
+        public string TicketId { get; }
+
+        public long Size { get; }
+
+        public int ChunkBytes { get; }
+
+        public int Chunks { get; }
+
+        public int Scheduled { get; set; }
+
+        public int Done { get; set; }
+
+        public int Inflight { get; set; }
     }
 
     private bool HasDll(string path)
